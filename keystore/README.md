@@ -12,3 +12,12 @@
 Release-ключи в репозиторий не добавляются. Оба приложения подписываются одним
 release-сертификатом через переменные окружения или `signing.properties`;
 подробности — в корневом `README.md`.
+
+## Release
+
+Production release key is loaded from `LURG_ANDROID_SIGNING_PROPERTIES` or
+`LURG_ANDROID_*` environment variables. It is shared by `:mobile` and `:wear`
+and is never committed. Both apps pin its SHA-256
+`053fe44fabe00e67309a277918606968f6225cf1c5a1eac31448f8c620b373c0` in the
+in-app update verifier. If release variables are absent, release builds fall
+back to this debug key with a warning and must not be published.

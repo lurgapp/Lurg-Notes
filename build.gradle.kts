@@ -14,11 +14,10 @@ plugins {
 
 group = "pro.lurg.notes"
 
-// Both APKs use applicationId pro.lurg.notes. A shared certificate is required
-// for Play pairing and Wearable Data Layer, and is what a normal build should
-// use. The existing production identities are preserved when both key sets are
-// supplied: :mobile prefers LURG_ANDROID_*, :wear prefers NOTES_*. If only one
-// set is configured, it is applied to both modules.
+// Both APKs use applicationId pro.lurg.notes and must share one release
+// certificate for Google Play pairing and Wearable Data Layer. The phone key
+// (LURG_ANDROID_*) is the canonical production identity. Legacy NOTES_* keys
+// are accepted only as a fallback when no LURG_ANDROID_* key is configured.
 val signing = Properties()
 val signingFiles = listOfNotNull(
     System.getenv("LURG_ANDROID_SIGNING_PROPERTIES")?.let { file(it) },
@@ -32,35 +31,30 @@ fun signingValue(vararg names: String): String? = names.firstNotNullOfOrNull { n
     System.getenv(name)?.takeIf { it.isNotBlank() } ?: signing.getProperty(name)?.takeIf { it.isNotBlank() }
 }
 
-// Fallback order makes a single configured key work for both modules, while
-// two configured key sets keep the current production signing identities.
-val phoneStorePath = signingValue("LURG_ANDROID_KEYSTORE_PATH", "NOTES_KEYSTORE", "storeFile")
-val phoneStorePassword = signingValue("LURG_ANDROID_KEYSTORE_PASSWORD", "NOTES_STORE_PASSWORD", "storePassword")
-val phoneKeyAlias = signingValue("LURG_ANDROID_KEY_ALIAS", "NOTES_KEY_ALIAS", "keyAlias")
-val phoneKeyPassword = signingValue("LURG_ANDROID_KEY_PASSWORD", "NOTES_KEY_PASSWORD", "keyPassword")
-val phoneSigningReady = listOf(
-    phoneStorePath, phoneStorePassword, phoneKeyAlias, phoneKeyPassword,
-).all { !it.isNullOrBlank() }
-
-val wearStorePath = signingValue("NOTES_KEYSTORE", "LURG_ANDROID_KEYSTORE_PATH", "storeFile")
-val wearStorePassword = signingValue("NOTES_STORE_PASSWORD", "LURG_ANDROID_KEYSTORE_PASSWORD", "storePassword")
-val wearKeyAlias = signingValue("NOTES_KEY_ALIAS", "LURG_ANDROID_KEY_ALIAS", "keyAlias")
-val wearKeyPassword = signingValue("NOTES_KEY_PASSWORD", "LURG_ANDROID_KEY_PASSWORD", "keyPassword")
-val wearSigningReady = listOf(
-    wearStorePath, wearStorePassword, wearKeyAlias, wearKeyPassword,
-).all { !it.isNullOrBlank() }
+// One common set for both modules. LURG_ANDROID_* wins; NOTES_* is a legacy
+// fallback so self-hosted builds keep working when no phone key is present.
+val commonStorePath = signingValue("LURG_ANDROID_KEYSTORE_PATH", "NOTES_KEYSTORE", "storeFile")
+val commonStorePassword = signingValue("LURG_ANDROID_KEYSTORE_PASSWORD", "NOTES_STORE_PASSWORD", "storePassword")
+val commonKeyAlias = signingValue("LURG_ANDROID_KEY_ALIAS", "NOTES_KEY_ALIAS", "keyAlias")
+val commonKeyPassword = signingValue("LURG_ANDROID_KEY_PASSWORD", "NOTES_KEY_PASSWORD", "keyPassword")
+val commonStoreFile = commonStorePath?.let { rootProject.file(it) }
+val commonSigningReady = listOf(
+    commonStorePath, commonStorePassword, commonKeyAlias, commonKeyPassword,
+).all { !it.isNullOrBlank() } && commonStoreFile?.isFile == true
 
 // Debug builds always share one public debug key so Data Layer works locally.
 val debugKeystore = file("keystore/debug.keystore")
 
-subprojects {
-    val wearModule = name == "wear"
-    val appStorePath = if (wearModule) wearStorePath else phoneStorePath
-    val appStorePassword = if (wearModule) wearStorePassword else phoneStorePassword
-    val appKeyAlias = if (wearModule) wearKeyAlias else phoneKeyAlias
-    val appKeyPassword = if (wearModule) wearKeyPassword else phoneKeyPassword
-    val appSigningReady = if (wearModule) wearSigningReady else phoneSigningReady
+val releaseRequested = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
+if (!commonSigningReady && releaseRequested) {
+    logger.warn(
+        "Release signing is not configured (LURG_ANDROID_* / NOTES_*). " +
+            "Release APKs will fall back to keystore/debug.keystore or remain unsigned. " +
+            "Do not publish fallback APKs.",
+    )
+}
 
+subprojects {
     plugins.withId("com.android.application") {
         extensions.configure<ApplicationExtension> {
             signingConfigs {
@@ -72,12 +66,12 @@ subprojects {
                         keyPassword = "android"
                     }
                 }
-                if (appSigningReady) {
+                if (commonSigningReady) {
                     create("release") {
-                        storeFile = rootProject.file(requireNotNull(appStorePath))
-                        storePassword = appStorePassword
-                        keyAlias = appKeyAlias
-                        keyPassword = appKeyPassword
+                        storeFile = requireNotNull(commonStoreFile)
+                        storePassword = commonStorePassword
+                        keyAlias = commonKeyAlias
+                        keyPassword = commonKeyPassword
                     }
                 }
             }
@@ -87,17 +81,10 @@ subprojects {
                     if (debugKeystore.exists()) signingConfig = signingConfigs.getByName("debug")
                 }
                 getByName("release") {
-                    if (appSigningReady) signingConfig = signingConfigs.getByName("release")
-                }
-            }
-        }
-
-        tasks.matching { it.name == "preReleaseBuild" }.configureEach {
-            doFirst {
-                check(appSigningReady) {
-                    "Release signing is not configured for :$name. Set the matching signing " +
-                        "properties (mobile: LURG_ANDROID_*, wear: NOTES_*) or one shared set. " +
-                        "Use the same certificate for both APKs when Data Layer is required."
+                    when {
+                        commonSigningReady -> signingConfig = signingConfigs.getByName("release")
+                        debugKeystore.exists() -> signingConfig = signingConfigs.getByName("debug")
+                    }
                 }
             }
         }

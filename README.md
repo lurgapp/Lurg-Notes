@@ -3,8 +3,8 @@
 Исходный код Lurg Notes. Android-приложения объединены в одно Gradle-монорепо:
 телефонный клиент **0.5.21** (`:mobile`) и клиент **Wear OS 1.2.5** (`:wear`).
 Оба приложения имеют `applicationId = pro.lurg.notes` и общий код в
-библиотеке `:shared`. Для Play-пары и Wearable Data Layer release-APK должны
-быть подписаны одним сертификатом; локальная debug-подпись у них уже общая.
+библиотеке `:shared`. Для Play-пары и Wearable Data Layer release-APK
+подписываются одним сертификатом; локальная debug-подпись у них также общая.
 
 В репозитории также сохранены сервер заметок, шлюз синхронизации LCP и
 продуктовая страница.
@@ -51,24 +51,25 @@ JVM-тесты и проверка сборки:
 
 Оба приложения используют `applicationId = pro.lurg.notes`; namespace часов —
 `pro.lurg.notes.watch`, namespace общей библиотеки — `pro.lurg.notes.shared`.
-Для установки пары «телефон + часы», Play и работы Data Layer APK должны быть
-подписаны одним сертификатом. Корневой `build.gradle.kts` настраивает подпись
-сразу для обоих модулей:
+Для установки пары «телефон + часы», Play и работы Data Layer оба APK
+подписываются одним release-сертификатом. Корневой `build.gradle.kts` задаёт
+единый `signingConfigs.release` для `:mobile` и `:wear`:
 
-- `:mobile` предпочитает `LURG_ANDROID_SIGNING_PROPERTIES` и переменные
+- основной источник — `LURG_ANDROID_SIGNING_PROPERTIES` или переменные
   `LURG_ANDROID_KEYSTORE_PATH`, `LURG_ANDROID_KEYSTORE_PASSWORD`,
   `LURG_ANDROID_KEY_ALIAS`, `LURG_ANDROID_KEY_PASSWORD`;
-- `:wear` предпочитает `NOTES_SIGNING_PROPERTIES` и переменные `NOTES_KEYSTORE`,
-  `NOTES_STORE_PASSWORD`, `NOTES_KEY_ALIAS`, `NOTES_KEY_PASSWORD`;
-- если задан только один набор, он применяется к обоим приложениям;
-- если заданы оба набора, мобильный модуль использует свой ключ, а часы — свой,
-  что сохраняет текущие production-идентичности. Для Data Layer в release
-  задайте обоим модулям один и тот же сертификат.
+- `NOTES_SIGNING_PROPERTIES` / `NOTES_*` поддерживаются как legacy fallback,
+  если `LURG_ANDROID_*` не задан;
+- если release-ключ не найден, release-сборка не падает: оба модуля
+  подписываются общим `keystore/debug.keystore` и выводят предупреждение.
+  Такие APK нельзя публиковать.
 
-Release-сборка без настроенной для модуля подписи завершится с понятной
-ошибкой. Debug-сборка всегда использует общий `keystore/debug.keystore`,
-поэтому телефон и часы согласованы и в debug-варианте. Release-ключи в
-репозиторий не добавляются.
+Debug-сборка всегда использует общий `keystore/debug.keystore`, поэтому
+телефон и часы согласованы и в debug-варианте. Release-ключи в репозиторий не
+добавляются. Встроенные проверки самообновления в обоих приложениях используют общий
+SHA-256 `053fe44f…`. После перехода на единый ключ опубликуйте новые APK и
+перегенерируйте серверные update-манифесты: старые записи с отпечатком
+`27cc…` будут отклонены.
 
 ### Firebase
 

@@ -31,6 +31,9 @@ node_modules/
 *-firebase-adminsdk-*.json
 service-account*.json
 signing.properties
+*.pass
+*.password
+*.secret
 secrets/
 backups/
 artifacts/

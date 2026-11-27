@@ -14,7 +14,7 @@ class NotesWatchApplication : Application(), NativeUpdateHost {
             apkHost = "notes.lurg.pro",
             apkPathPrefix = "/download/",
             filePrefix = "lurg-notes-wear",
-            pinnedSignerSha256 = "27cc1793e4bfd5244030aa17fd7921c9d6ae1ffe7de0e5c3f5394cea44876fc6",
+            pinnedSignerSha256 = "053fe44fabe00e67309a277918606968f6225cf1c5a1eac31448f8c620b373c0",
             installedCode = BuildConfig.VERSION_CODE,
             installedName = BuildConfig.VERSION_NAME,
             minSdk = 30,

@@ -50,7 +50,7 @@ NEXT_TELEMETRY_DISABLED=1 npm run build
 | `:mobile` | Debug APK и instrumented test APK собраны; JVM: 64 tests, 0 failed, 1 skipped. |
 | `:wear` | Debug APK собран; minSdk 30, `android.hardware.type.watch`. |
 | `:shared` | JVM: 11 tests passed. |
-| Подпись | Debug APK обоих модулей подписаны одним сертификатом (`fac61745…`); release APK собраны как с общим, так и с раздельными временными ключами. |
+| Подпись | Debug APK обоих модулей подписаны одним сертификатом (`fac61745…`); release APK обоих модулей подписаны общим production-ключом `LURG_ANDROID_*` (`053fe44f…`). |
 
 Для серверной части, LCP и website сохранён снимок предыдущей публикации 0.5.4 (14 октября 2026 года):
 
@@ -62,4 +62,4 @@ NEXT_TELEMETRY_DISABLED=1 npm run build
 | Alembic | 27 связанных ревизий, единственный head `20261008_0027`. |
 | Compose | YAML, build contexts, пути и настройки проверены статически. |
 
-Этот прогон не подтверждает запуск Compose, применение миграций в настоящей PostgreSQL, доставку email/FCM, реальные AI-провайдеры и полную HTTP/WebSocket-связку. Instrumented-тесты Android на устройстве и реальная release-подпись в этом прогоне не проверялись.
+Этот прогон не подтверждает запуск Compose, применение миграций в настоящей PostgreSQL, доставку email/FCM, реальные AI-провайдеры и полную HTTP/WebSocket-связку. Instrumented-тесты Android на устройстве не запускались. Release-подпись обоих APK проверена production-ключом, fallback без ключей — debug-сертификатом.

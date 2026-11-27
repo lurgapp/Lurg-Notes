@@ -28,9 +28,10 @@ APK: `wear/build/outputs/apk/debug/wear-debug.apk`.
 
 `applicationId` совпадает с `:mobile` — это требование Play-пары «телефон +
 часы». Debug-сборки обоих модулей подписываются общим
-`keystore/debug.keystore`. Для release `:wear` предпочитает `NOTES_*`,
-`:mobile` — `LURG_ANDROID_*`; если задан один набор, он применяется к обоим
-APK. Для Wearable Data Layer в release подпишите оба APK одним сертификатом.
+`keystore/debug.keystore`. Для release оба модуля используют единый ключ из
+`LURG_ANDROID_*` (общий с `:mobile`); `NOTES_*` — только legacy fallback. Без
+release-ключа сборка откатывается на debug-ключ с предупреждением — такие APK
+нельзя публиковать.
 
 Основной вход — QR-код на часах: телефон сканирует его в настройках Lurg Notes
 и подтверждает устройство. После подтверждения часы получают отдельный сеанс
