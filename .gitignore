@@ -35,3 +35,11 @@ secrets/
 backups/
 artifacts/
 dist/
+
+# Android monorepo build state
+**/.kotlin/
+**/.cxx/
+*.hprof
+
+# Keep the shared public debug signing key; release keys are never committed.
+!keystore/debug.keystore
