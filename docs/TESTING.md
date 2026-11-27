@@ -43,23 +43,23 @@ NEXT_TELEMETRY_DISABLED=1 npm run build
 
 ## Проверенный снимок
 
-Для Android-монорепо 0.5.21 / 1.2.5 проверки выполнены 27 ноября 2026 года:
+Для Android-монорепо 0.5.21 / 1.2.6 проверки выполнены 27 ноября 2026 года:
 
 | Компонент | Результат |
 | --- | --- |
 | `:mobile` | Debug APK и instrumented test APK собраны; JVM: 64 tests, 0 failed, 1 skipped. |
-| `:wear` | Debug APK собран; minSdk 30, `android.hardware.type.watch`. |
-| `:shared` | JVM: 11 tests passed. |
+| `:wear` | Release APK 1.2.6 (versionCode 9) собран; instrumented-тест Markdown/Math: 2/2 passed; minSdk 30, `android.hardware.type.watch`. |
+| `:shared` | JVM: 13 tests passed, включая проверку `releases/lurg-notes-wear-update.json` реальным `NativeUpdatePolicy`. |
 | Подпись | Debug APK обоих модулей подписаны одним сертификатом (`fac61745…`); release APK обоих модулей подписаны общим production-ключом `LURG_ANDROID_*` (`053fe44f…`). |
 
-Для серверной части, LCP и website сохранён снимок предыдущей публикации 0.5.4 (14 октября 2026 года):
+Серверная часть перепроверена 27 ноября 2026 года; для LCP и website сохранён снимок предыдущей публикации 0.5.4 (14 октября 2026 года):
 
 | Компонент | Результат |
 | --- | --- |
-| Server | 227 passed, 22 PostgreSQL integration tests skipped. |
+| Server | 228 passed, 22 PostgreSQL integration tests skipped. |
 | LCP | 48 passed, 1 native Redis test skipped. |
 | Website | Production build, TypeScript и статическая генерация страницы прошли. |
 | Alembic | 27 связанных ревизий, единственный head `20261008_0027`. |
 | Compose | YAML, build contexts, пути и настройки проверены статически. |
 
-Этот прогон не подтверждает запуск Compose, применение миграций в настоящей PostgreSQL, доставку email/FCM, реальные AI-провайдеры и полную HTTP/WebSocket-связку. Instrumented-тесты Android на устройстве не запускались. Release-подпись обоих APK проверена production-ключом, fallback без ключей — debug-сертификатом.
+Этот прогон не подтверждает запуск Compose, применение миграций в настоящей PostgreSQL, доставку email/FCM, реальные AI-провайдеры и полную HTTP/WebSocket-связку. Instrumented-тест Wear проверял только рендеринг Markdown/математики на эмуляторе; телефонный instrumented-тест и полный phone+wear sync E2E не запускались без тестового Lurg ID и сопряжённого телефона. JVM-тесты синхронизации (`NotesSyncTransportTest`, `NotesRealtimeSyncTest`, `ForegroundNotesSyncTest`) проходят; код синхронизации в 1.2.6 не менялся. Release-подпись обоих APK проверена production-ключом, fallback без ключей — debug-сертификатом. Manifest Wear 1.2.6 проверен парсером `NativeUpdatePolicy`.

@@ -9,7 +9,7 @@ OS.
 | applicationId | `pro.lurg.notes` (совпадает с телефоном) |
 | minSdk | 30 |
 | compileSdk / targetSdk | 36 / 36 |
-| versionCode / versionName | 8 / 1.2.5 |
+| versionCode / versionName | 9 / 1.2.6 |
 | Java / Kotlin | JDK 17 / Kotlin 2.1.10 |
 | UI | Compose BOM 2025.02.00, Wear Compose 1.4.1 |
 | связь | Wearable Data Layer, Lurg ID QR, Self-Hosted API |
@@ -23,6 +23,11 @@ OS.
 ```
 
 APK: `wear/build/outputs/apk/debug/wear-debug.apk`.
+
+Release 1.2.6 (versionCode 9) подписывается общим ключом `LURG_ANDROID_*`.
+Канонический update-манифест — `releases/lurg-notes-wear-update.json`; он
+публикуется как `https://notes.lurg.pro/wear/update.json` вместе с APK.
+Манифест проверяется тестом `:shared` через реальный `NativeUpdatePolicy`.
 
 ## Установка и пара
 

@@ -4,7 +4,7 @@ Lurg Notes состоит из телефонного Android-клиента, к
 
 ## Android и Wear OS
 
-`mobile/` — телефонный клиент версии 0.5.21, `wear/` — клиент Wear OS 1.2.5. Оба входят в единое Gradle-монорепо; общий код (ядро заметок для часов, Markdown/LaTeX-рендеринг и установщик обновлений) вынесен в `shared/`. Приложения используют один `applicationId = pro.lurg.notes` и один release-сертификат, поэтому Google Play и Wearable Data Layer распознают их как связанную пару. Основной ключ задаётся через `LURG_ANDROID_*`; `NOTES_*` сохранён как legacy fallback. Без release-ключа сборка подписывается debug-ключом с предупреждением.
+`mobile/` — телефонный клиент версии 0.5.21, `wear/` — клиент Wear OS 1.2.6. Оба входят в единое Gradle-монорепо; общий код (ядро заметок для часов, Markdown/LaTeX-рендеринг и установщик обновлений) вынесен в `shared/`. Приложения используют один `applicationId = pro.lurg.notes` и один release-сертификат, поэтому Google Play и Wearable Data Layer распознают их как связанную пару. Основной ключ задаётся через `LURG_ANDROID_*`; `NOTES_*` сохранён как legacy fallback. Канонический update-манифест часов лежит в `releases/lurg-notes-wear-update.json` и проверяется тем же `NativeUpdatePolicy`, что и на устройстве. Без release-ключа сборка подписывается debug-ключом с предупреждением.
 
 Kotlin и Jetpack Compose отвечают за интерфейс; Markdown — канонический формат документа; Room хранит локальные данные. Android Keystore защищает ключи устройства. WorkManager выполняет фоновую синхронизацию. Телефон подтверждает вход часов в Lurg ID по QR-коду и передаёт им зашифрованный ключ заметок. Текущие клиенты не используют JavaScript bundle.
 

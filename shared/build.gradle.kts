@@ -1,4 +1,5 @@
 import java.net.URI
+import org.gradle.api.tasks.testing.Test
 
 plugins {
     alias(libs.plugins.android.library)
@@ -63,6 +64,11 @@ kotlin {
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+tasks.withType<Test>().configureEach {
+    // The checked-in Wear update manifest is validated with the real client parser.
+    systemProperty("lurg.wear.manifest", rootProject.file("releases/lurg-notes-wear-update.json").absolutePath)
 }
 
 dependencies {

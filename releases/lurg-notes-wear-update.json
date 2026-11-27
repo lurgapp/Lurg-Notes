@@ -1,0 +1,17 @@
+{
+  "platform": "android",
+  "package_name": "pro.lurg.notes",
+  "version_code": 9,
+  "version_name": "1.2.6",
+  "apk_url": "https://notes.lurg.pro/download/lurg-notes-wear-9-91a99ccb2ecbab55a638c0b92752f4eb81b6a41b6ad0765c1cb4a41c5cf4cc88.apk",
+  "sha256": "91a99ccb2ecbab55a638c0b92752f4eb81b6a41b6ad0765c1cb4a41c5cf4cc88",
+  "size_bytes": 3721373,
+  "signing_certificate_sha256": "053fe44fabe00e67309a277918606968f6225cf1c5a1eac31448f8c620b373c0",
+  "released_at": "2026-11-27T09:21:13.211363+00:00",
+  "title": "Lurg Notes 1.2.6",
+  "changelog": [
+    "Единая production-подпись с телефоном: Google Play и Wearable Data Layer видят связанную пару.",
+    "Манифест обновлений часов использует общий сертификат 053fe44f… и версию 1.2.6.",
+    "Markdown, формулы и вход по QR работают как в 1.2.5."
+  ]
+}
