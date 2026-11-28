@@ -94,6 +94,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1841,27 +1842,33 @@ private fun BlockDocumentEditor(
   LaunchedEffect(noteId) { delay(80); if (!readMode) keyboard?.show() }
 
   Box(modifier.fillMaxSize().background(LurgVoid)) {
-    LazyColumn(
-      modifier = Modifier.fillMaxSize().imePadding(),
-      // Keep the first document block below the persistent editor controls.
-      contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 22.dp, end = 22.dp, top = 98.dp, bottom = 112.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-      items(controller.blocks, key = { it.id }) { block ->
-        AnimatedVisibility(visible = true, enter = fadeIn(LurgMotion.fast(motionEnabled)) + scaleIn(LurgMotion.surfaceSpring(motionEnabled), initialScale = .985f)) {
-          if (readMode) DocumentReadBlock(block, controller) else DocumentBlockRow(block, controller, haptic,
-            onAdd = { insertMenu = true; formatMenu = false; listMenu = false },
-            onEditMath = { formulaDraft = FormulaDraft(it.id, it.text) })
+    Column(Modifier.fillMaxSize()) {
+      // The navigation row is laid out above the document instead of being
+      // painted over it. This keeps the first block below the status bar and
+      // the persistent controls on every device and with the IME open.
+      Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        CompactIconButton("←", "Назад", onClick = { back() })
+        EditorToolButton("↶", "Отменить", enabled = controller.canUndo) { controller.undo() }
+        EditorToolButton("↷", "Повторить", enabled = controller.canRedo) { controller.redo() }
+        Spacer(Modifier.weight(1f))
+        EditorToolButton(if (readMode) "✎" else "▤", if (readMode) "Редактировать" else "Читать") { dismissMenus(); focusManager.clearFocus(force = true); readMode = !readMode; keyboard?.hide() }
+        EditorToolButton("Graph", "Личный Graph") { dismissMenus(); graphMenu = true; keyboard?.hide() }
+      }
+      LazyColumn(
+        modifier = Modifier.fillMaxWidth().weight(1f).clipToBounds().imePadding(),
+        // The bottom inset keeps the last line clear of the floating
+        // formatting dock (48dp buttons + paddings + navigation bar).
+        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 10.dp, bottom = 160.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
+        items(controller.blocks, key = { it.id }) { block ->
+          AnimatedVisibility(visible = true, enter = fadeIn(LurgMotion.fast(motionEnabled)) + scaleIn(LurgMotion.surfaceSpring(motionEnabled), initialScale = .985f)) {
+            if (readMode) DocumentReadBlock(block, controller) else DocumentBlockRow(block, controller, haptic,
+              onAdd = { insertMenu = true; formatMenu = false; listMenu = false },
+              onEditMath = { formulaDraft = FormulaDraft(it.id, it.text) })
+          }
         }
       }
-    }
-    Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-      CompactIconButton("←", "Назад", onClick = { back() })
-      EditorToolButton("↶", "Отменить", enabled = controller.canUndo) { controller.undo() }
-      EditorToolButton("↷", "Повторить", enabled = controller.canRedo) { controller.redo() }
-      Spacer(Modifier.weight(1f))
-      EditorToolButton(if (readMode) "✎" else "▤", if (readMode) "Редактировать" else "Читать") { dismissMenus(); focusManager.clearFocus(force = true); readMode = !readMode; keyboard?.hide() }
-      EditorToolButton("Graph", "Личный Graph") { dismissMenus(); graphMenu = true; keyboard?.hide() }
     }
     if (aiMenu) Dialog(onDismissRequest = { aiMenu = false; viewModel.clearAiPreview() }) {
       Column(Modifier.fillMaxWidth().requiredHeightIn(max = 620.dp).verticalScroll(rememberScrollState()).clip(RoundedCornerShape(22.dp)).background(LurgPanelStrong).padding(12.dp)) {
