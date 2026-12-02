@@ -47,7 +47,7 @@ NEXT_TELEMETRY_DISABLED=1 npm run build
 
 | Компонент | Результат |
 | --- | --- |
-| `:mobile` | Debug APK и instrumented test APK собраны; JVM: 64 tests, 0 failed, 1 skipped. |
+| `:mobile` | Debug APK и instrumented test APK собраны; JVM: 74 tests, 0 failed, 1 skipped. |
 | `:wear` | Release APK 1.2.6 (versionCode 9) собран; instrumented-тест Markdown/Math: 2/2 passed; minSdk 30, `android.hardware.type.watch`. |
 | `:shared` | JVM: 13 tests passed, включая проверку `releases/lurg-notes-wear-update.json` реальным `NativeUpdatePolicy`. |
 | Подпись | Debug APK обоих модулей подписаны одним сертификатом (`fac61745…`); release APK обоих модулей подписаны общим production-ключом `LURG_ANDROID_*` (`053fe44f…`). |
