@@ -120,6 +120,7 @@ object InlineMarkdown {
           if (run.italic) mathRuns += InlineRun(runStart, runEnd, "italic")
         }
         val visibleLength = display.length - visibleStart
+        if (visibleLength > 0) mathRuns += InlineRun(visibleStart, display.length, "math")
         val rawLength = range.end - range.start
         for (step in 0..rawLength) {
           rawToVisible[range.start + step] = visibleStart +
