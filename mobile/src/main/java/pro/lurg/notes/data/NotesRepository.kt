@@ -43,6 +43,18 @@ class NotesRepository(
     return migrated
   }
 
+  /**
+   * The editor opens one continuous Markdown document.  Existing notes keep
+   * their exact Markdown; only notes that predate the Markdown projection are
+   * rebuilt from the durable block store.
+   */
+  suspend fun markdownDocument(note: NoteEntity): String {
+    if (note.markdown.isNotBlank()) return note.markdown
+    val existing = dao.blocks(note.id)
+    if (existing.isEmpty()) return ""
+    return documentBlocksToMarkdown(existing.map { it.toDocumentBlock().normalizeLegacyType() })
+  }
+
   suspend fun createNote(ownerId: String): NoteEntity {
     val now = Instant.now().toString()
     val note = NoteEntity(
@@ -78,9 +90,19 @@ class NotesRepository(
     return note
   }
 
-  suspend fun saveMarkdown(noteId: String, ownerId: String, markdown: String) {
+  suspend fun saveMarkdown(noteId: String, ownerId: String, markdown: String) =
+    saveMarkdownDocument(noteId, ownerId, markdown)
+
+  /**
+   * Autosaves the single editor document and refreshes the block projection
+   * used by encrypted sync and by the Wear OS client.  Existing block ids are
+   * reused when their content is unchanged so a keystroke does not rewrite the
+   * whole table.
+   */
+  suspend fun saveMarkdownDocument(noteId: String, ownerId: String, markdown: String) {
     database.withTransaction {
       val current = dao.note(noteId, ownerId) ?: return@withTransaction
+      if (current.markdown == markdown) return@withTransaction
       val now = Instant.now().toString()
       val title = titleFromMarkdown(markdown)
       val next = current.copy(
@@ -92,6 +114,7 @@ class NotesRepository(
         dirty = true
       )
       dao.upsertNote(next)
+      syncBlockProjection(noteId, markdownToBlocks(markdown), next.revision, now)
       dao.upsertOperation(
         NoteOperationEntity(
           noteId = noteId,
@@ -103,6 +126,24 @@ class NotesRepository(
         )
       )
     }
+  }
+
+  private suspend fun syncBlockProjection(
+    noteId: String,
+    parsed: List<DocumentBlock>,
+    revision: Int,
+    now: String
+  ) {
+    val existing = dao.blocks(noteId)
+    val reusable = existing.toMutableList()
+    val entities = parsed.map { block ->
+      val index = reusable.indexOfFirst { it.matches(block) }
+      val matched = if (index >= 0) reusable.removeAt(index) else null
+      block.copy(id = matched?.id ?: block.id).toEntity(noteId, revision, now)
+    }
+    val kept = entities.map { it.id }.toSet()
+    existing.filterNot { it.id in kept }.forEach { dao.deleteBlock(noteId, it.id) }
+    dao.upsertBlocks(entities)
   }
 
   /** Local-only, transactional autosave. No network request is on this path. */
@@ -274,9 +315,9 @@ class NotesRepository(
   }
 
 
-    fun blocksToMarkdown(blocks: List<DocumentBlock>): String {
+    fun blocksToMarkdown(blocks: List<DocumentBlock>, separator: String = "\n"): String {
       var number = 0
-      return blocks.joinToString("\n") { block ->
+      return blocks.joinToString(separator) { block ->
       if (block.type == "numbered") number++ else number = 0
       when (block.type) {
         "heading1" -> "# ${block.text}"
@@ -340,6 +381,17 @@ private fun DocumentBlock.isLegacyMarkdownRow(): Boolean {
   return value.startsWith("|") || value.startsWith("```") || value.startsWith("# ") ||
     value.startsWith("## ") || value.startsWith("### ") || value.startsWith("> ") ||
     value.startsWith("- [") || value.startsWith("![") || value.startsWith("[PDF")
+}
+
+private fun NoteBlockEntity.matches(block: DocumentBlock): Boolean {
+  if (type != block.type) return false
+  val content = runCatching { JSONObject(contentJson) }.getOrDefault(JSONObject())
+  val attrs = runCatching { JSONObject(attrsJson) }.getOrDefault(JSONObject())
+  return content.optString("text") == block.text &&
+    content.optBoolean("checked") == block.checked &&
+    content.optString("uri").takeIf { it.isNotBlank() } == block.uri &&
+    attrs.optInt("width").takeIf { it > 0 } == block.width &&
+    attrs.optInt("height").takeIf { it > 0 } == block.height
 }
 
 private fun DocumentBlock.toEntity(noteId: String, revision: Int, now: String): NoteBlockEntity = NoteBlockEntity(

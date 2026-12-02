@@ -38,6 +38,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -98,7 +99,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalFocusManager
@@ -108,19 +108,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.VisualTransformation
+import pro.lurg.notes.editor.DocumentEditorController
+import pro.lurg.notes.editor.DocumentEditorSnapshot
 import pro.lurg.notes.editor.InlineMarkdown
-import pro.lurg.notes.editor.InlineMarkdownTransformation
-import pro.lurg.notes.editor.InlineMarkdownText
+import pro.lurg.notes.editor.LurgMarkdownEditorTransformation
 import pro.lurg.notes.editor.MarkdownDocumentPreview
 import pro.lurg.notes.data.normalizeMathDelimiters
 import pro.lurg.notes.editor.MarkdownTransforms
 import pro.lurg.notes.editor.MathFormula
 import pro.lurg.notes.editor.parseMath
 import pro.lurg.notes.editor.simpleFormulaToLatex
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
@@ -143,10 +142,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import coil.compose.AsyncImage
-import coil.imageLoader
-import coil.request.ImageRequest
-import coil.decode.VideoFrameDecoder
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -249,7 +244,7 @@ class NotesViewModel(app: android.app.Application) : AndroidViewModel(app) {
   var openedNote by mutableStateOf<NoteEntity?>(null)
     private set
   /** Only local Room data feeds this state; it is never gated on a request. */
-  var openedBlocks by mutableStateOf<List<DocumentBlock>>(emptyList())
+  var openedMarkdown by mutableStateOf<String?>(null)
     private set
   var aiPreview by mutableStateOf<AiPreview?>(null)
     private set
@@ -290,8 +285,8 @@ class NotesViewModel(app: android.app.Application) : AndroidViewModel(app) {
   private var authCheckJob: Job? = null
   private var identityGeneration = 0L
   private var accountGeneration = 0L
-  /** Latest in-memory version per note.  Never conflate different note IDs. */
-  private val pendingDocumentWrites = mutableMapOf<String, List<DocumentBlock>>()
+  /** Latest in-memory Markdown per note.  Never conflate different note IDs. */
+  private val pendingDocumentWrites = mutableMapOf<String, String>()
   private val documentSaveJobs = mutableMapOf<String, Job>()
   private val ai = NotesAiClient(app)
   private val graph = NotesGraphClient(app)
@@ -363,7 +358,7 @@ class NotesViewModel(app: android.app.Application) : AndroidViewModel(app) {
     accountScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     documentSaveJobs.values.forEach { it.cancel() }
     documentSaveJobs.clear(); pendingDocumentWrites.clear(); saveJob?.cancel()
-    openedNote = null; openedBlocks = emptyList(); selectedNote = null; archiveOpen = false
+    openedNote = null; openedMarkdown = null; selectedNote = null; archiveOpen = false
     aiPreview = null; aiError = null; aiBusy = false
     graphCandidates = null; graphError = null; graphBusy = false; graphAddedCount = 0
     e2eeDevices = emptyList(); e2eeStatus = null
@@ -619,7 +614,7 @@ class NotesViewModel(app: android.app.Application) : AndroidViewModel(app) {
     accountScope.launch {
       val note = repo.createNote(requireOwnerId())
       openedNote = note
-      openedBlocks = withContext(Dispatchers.IO) { repo.document(note) }
+      openedMarkdown = ""
       (getApplication<android.app.Application>() as LurgNotesApplication).requestNotesSync()
     }
   }
@@ -639,10 +634,10 @@ class NotesViewModel(app: android.app.Application) : AndroidViewModel(app) {
         if (!markdown.startsWith("# ")) markdown = "# $title\n\n$markdown"
         if (markdown.length > 62_000) markdown = markdown.take(62_000) + "\n\n*(импорт обрезан)*"
         val note = repo.createNote(owner)
-        repo.saveDocument(note.id, owner, NotesRepository.markdownToBlocks(markdown))
+        repo.saveMarkdownDocument(note.id, owner, markdown)
         val saved = repo.note(note.id, owner) ?: note.copy(title = title, markdown = markdown)
         openedNote = saved
-        openedBlocks = withContext(Dispatchers.IO) { repo.document(saved) }
+        openedMarkdown = withContext(Dispatchers.IO) { repo.markdownDocument(saved) }
         (getApplication<android.app.Application>() as LurgNotesApplication).requestNotesSync()
         importMessage = "Импортировано: ${saved.title.ifBlank { title }}"
       } catch (cancelled: CancellationException) {
@@ -656,8 +651,11 @@ class NotesViewModel(app: android.app.Application) : AndroidViewModel(app) {
   fun open(note: NoteEntity) {
     clearAiPreview()
     openedNote = note
-    openedBlocks = emptyList()
-    accountScope.launch { val blocks = withContext(Dispatchers.IO) { repo.document(note) }; if (openedNote?.id == note.id) openedBlocks = blocks }
+    openedMarkdown = null
+    accountScope.launch {
+      val markdown = withContext(Dispatchers.IO) { repo.markdownDocument(note) }
+      if (openedNote?.id == note.id) openedMarkdown = markdown
+    }
   }
 
   fun close() {
@@ -666,12 +664,12 @@ class NotesViewModel(app: android.app.Application) : AndroidViewModel(app) {
       accountScope.launch { flushDocument(note.id) }
     }
     openedNote = null
-    openedBlocks = emptyList()
+    openedMarkdown = null
   }
 
-  fun updateDocument(noteId: String, blocks: List<DocumentBlock>) {
-    openedBlocks = blocks
-    pendingDocumentWrites[noteId] = blocks
+  fun updateDocument(noteId: String, markdown: String) {
+    openedMarkdown = markdown
+    pendingDocumentWrites[noteId] = markdown
     documentSaveJobs.remove(noteId)?.cancel()
     documentSaveJobs[noteId] = accountScope.launch {
       delay(DOCUMENT_SAVE_DEBOUNCE_MS)
@@ -691,9 +689,9 @@ class NotesViewModel(app: android.app.Application) : AndroidViewModel(app) {
   }
 
   private suspend fun persistPendingDocument(noteId: String) {
-    val blocks = pendingDocumentWrites.remove(noteId) ?: return
+    val markdown = pendingDocumentWrites.remove(noteId) ?: return
     val owner = authUser?.id ?: return
-    repo.saveDocument(noteId, owner, blocks)
+    repo.saveMarkdownDocument(noteId, owner, markdown)
     (getApplication<android.app.Application>() as LurgNotesApplication).requestNotesSync()
   }
 
@@ -1480,16 +1478,16 @@ private fun ContextAction(icon: String, label: String, onClick: () -> Unit, dang
 
 @Composable
 private fun EditorScreen(viewModel: NotesViewModel, note: NoteEntity, modifier: Modifier = Modifier) {
-  val initialBlocks = viewModel.openedBlocks
-  if (initialBlocks.isEmpty()) {
-    Box(modifier.fillMaxSize().background(LurgVoid), contentAlignment = Alignment.Center) {
-      Text("Открываем заметку", color = LurgMuted, fontSize = 15.sp)
+  val initialMarkdown = viewModel.openedMarkdown
+  if (initialMarkdown == null) {
+    Box(modifier.fillMaxSize().background(EditorBackground), contentAlignment = Alignment.Center) {
+      Text("Открываем заметку", color = EditorMuted, fontSize = 15.sp)
     }
     return
   }
-  BlockDocumentEditor(
+  ContinuousDocumentEditor(
     noteId = note.id,
-    initialBlocks = initialBlocks,
+    initialMarkdown = initialMarkdown,
     onDocumentChanged = { viewModel.updateDocument(note.id, it) },
     onClose = viewModel::close,
     viewModel = viewModel,
@@ -1665,14 +1663,6 @@ internal class BlockDocumentController(initial: List<DocumentBlock>, private val
     focus(insertAfter(id, continuation(block, "")).id)
   }
 
-  fun backspaceOnEmpty(id: String) {
-    val index = blocks.indexOfFirst { it.id == id }
-    if (index <= 0 || blocks.getOrNull(index)?.text?.isNotBlank() == true) return
-    val previous = blocks[index - 1]
-    blocks = blocks.toMutableList().also { it.removeAt(index) }
-    emit(); focus(previous.id)
-  }
-
   fun transformActive(type: String) {
     val id = activeBlockId ?: return
     val current = blocks.firstOrNull { it.id == id } ?: return
@@ -1750,22 +1740,31 @@ internal class BlockDocumentController(initial: List<DocumentBlock>, private val
   }
 }
 
+/** Local attachment links never leave the device with an AI or Graph request. */
+private fun documentTextForAi(markdown: String): String = markdown.lineSequence()
+  .filterNot { line ->
+    val trimmed = line.trimStart()
+    trimmed.startsWith("![") || trimmed.startsWith("[PDF]") || trimmed.startsWith("[Видео]") || trimmed.startsWith("[Файл]")
+  }
+  .joinToString("\n")
+
 @Composable
-private fun BlockDocumentEditor(
+private fun ContinuousDocumentEditor(
   noteId: String,
-  initialBlocks: List<DocumentBlock>,
-  onDocumentChanged: (List<DocumentBlock>) -> Unit,
+  initialMarkdown: String,
+  onDocumentChanged: (String) -> Unit,
   onClose: () -> Unit,
   viewModel: NotesViewModel,
   modifier: Modifier = Modifier
 ) {
-  val controller = remember(noteId) { BlockDocumentController(initialBlocks, onDocumentChanged) }
+  val controller = remember(noteId) { DocumentEditorController(initialMarkdown, onDocumentChanged) }
   val motionEnabled = rememberLurgMotionEnabled()
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val keyboard = LocalSoftwareKeyboardController.current
   val focusManager = LocalFocusManager.current
-  val haptic = LocalHapticFeedback.current
+  val focusRequester = remember { FocusRequester() }
+  val scroll = rememberScrollState()
   var insertMenu by remember { mutableStateOf(false) }
   var aiMenu by remember { mutableStateOf(false) }
   var graphMenu by remember { mutableStateOf(false) }
@@ -1777,37 +1776,43 @@ private fun BlockDocumentEditor(
   var linkLabel by remember { mutableStateOf("") }
   var linkUrl by remember { mutableStateOf("https://") }
   var linkError by remember { mutableStateOf<String?>(null) }
-  fun dismissMenus() { insertMenu = false; formatMenu = false; listMenu = false; aiMenu = false; graphMenu = false; viewModel.clearAiPreview() }
+
+  fun dismissMenus() {
+    insertMenu = false
+    formatMenu = false
+    listMenu = false
+    aiMenu = false
+    graphMenu = false
+    viewModel.clearAiPreview()
+  }
+
+  fun focusEditor() {
+    focusRequester.requestFocus()
+    keyboard?.show()
+  }
+
   fun back() {
     when {
       linkMenu -> linkMenu = false
       insertMenu || formatMenu || listMenu || aiMenu || graphMenu -> dismissMenus()
-      readMode -> { readMode = false }
+      readMode -> readMode = false
       else -> onClose()
     }
   }
+
   var aiConsent by remember { mutableStateOf<Pair<String, String>?>(null) }
-  var aiSnapshot by remember { mutableStateOf<AiEditorSnapshot?>(null) }
+  var aiSnapshot by remember { mutableStateOf<DocumentEditorSnapshot?>(null) }
   var applyError by remember { mutableStateOf<String?>(null) }
-  fun captureAi() = AiEditorSnapshot(controller.blocks.toList(), controller.activeBlockId, controller.selection, controller.selectedText())
   var pendingCameraPath by rememberSaveable(noteId) { mutableStateOf<String?>(null) }
   var cameraError by rememberSaveable(noteId) { mutableStateOf<String?>(null) }
   fun pendingCameraUri(): Uri? = pendingCameraPath?.let { path ->
     runCatching { FileProvider.getUriForFile(context, "${context.packageName}.files", File(path)) }.getOrNull()
   }
-  suspend fun addImage(uri: Uri) {
-    val image = controller.insertImage(uri.toString(), null, null)
-    val size = withContext(Dispatchers.IO) {
-      runCatching {
-        context.contentResolver.openInputStream(uri)?.use { input ->
-          val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-          android.graphics.BitmapFactory.decodeStream(input, null, options)
-          options.outWidth.takeIf { it > 0 } to options.outHeight.takeIf { it > 0 }
-        }
-      }.getOrNull() ?: (null to null)
-    }
-    controller.updateImageDimensions(image.id, size.first, size.second)
+  fun addImage(uri: Uri) {
+    controller.insertImage(uri.toString())
+    focusEditor()
   }
+
   val gallery = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
     if (uri != null) {
       scope.launch {
@@ -1822,7 +1827,7 @@ private fun BlockDocumentEditor(
     pendingCameraPath = null
     if (saved && path != null) {
       runCatching { FileProvider.getUriForFile(context, "${context.packageName}.files", File(path)) }.getOrNull()?.let { uri ->
-        scope.launch { addImage(uri) }
+        addImage(uri)
       }
     } else path?.let { File(it).delete() }
     insertMenu = false
@@ -1830,82 +1835,159 @@ private fun BlockDocumentEditor(
   val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
     val uri = pendingCameraUri()
     if (granted && uri != null) {
-      runCatching { camera.launch(uri) }.onFailure { if (it is CancellationException) throw it; cameraError = "Не удалось открыть камеру" }
+      runCatching { camera.launch(uri) }.onFailure {
+        if (it is CancellationException) throw it
+        cameraError = "Не удалось открыть камеру"
+      }
     } else {
       pendingCameraPath?.let { File(it).delete() }
       pendingCameraPath = null
       cameraError = "Для съёмки нужна камера. Можно выбрать фото из галереи."
     }
   }
-  BackHandler(enabled = insertMenu || formatMenu || listMenu || aiMenu || graphMenu || readMode || linkMenu) { back() }
-  LaunchedEffect(readMode) { if (readMode) { focusManager.clearFocus(force = true); keyboard?.hide(); delay(100); keyboard?.hide() } }
-  LaunchedEffect(noteId) { delay(80); if (!readMode) keyboard?.show() }
 
-  Box(modifier.fillMaxSize().background(LurgVoid)) {
+  BackHandler(enabled = insertMenu || formatMenu || listMenu || aiMenu || graphMenu || readMode || linkMenu) { back() }
+  LaunchedEffect(noteId, readMode) {
+    if (readMode) {
+      focusManager.clearFocus(force = true)
+      keyboard?.hide()
+    } else {
+      delay(120)
+      focusRequester.requestFocus()
+      keyboard?.show()
+    }
+  }
+
+  val selectionColors = androidx.compose.foundation.text.selection.TextSelectionColors(
+    handleColor = EditorAccent,
+    backgroundColor = EditorAccent.copy(alpha = 0.28f),
+  )
+
+  Box(modifier.fillMaxSize().background(EditorBackground)) {
     Column(Modifier.fillMaxSize()) {
       // The navigation row is laid out above the document instead of being
-      // painted over it. This keeps the first block below the status bar and
-      // the persistent controls on every device and with the IME open.
+      // painted over it, so the editor always starts below the system bar.
       Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         CompactIconButton("←", "Назад", onClick = { back() })
         EditorToolButton("↶", "Отменить", enabled = controller.canUndo) { controller.undo() }
         EditorToolButton("↷", "Повторить", enabled = controller.canRedo) { controller.redo() }
         Spacer(Modifier.weight(1f))
-        EditorToolButton(if (readMode) "✎" else "▤", if (readMode) "Редактировать" else "Читать") { dismissMenus(); focusManager.clearFocus(force = true); readMode = !readMode; keyboard?.hide() }
+        EditorToolButton(if (readMode) "✎" else "▤", if (readMode) "Редактировать" else "Читать") {
+          dismissMenus()
+          readMode = !readMode
+        }
         EditorToolButton("Graph", "Личный Graph") { dismissMenus(); graphMenu = true; keyboard?.hide() }
       }
-      LazyColumn(
-        modifier = Modifier.fillMaxWidth().weight(1f).clipToBounds().imePadding(),
-        // The bottom inset keeps the last line clear of the floating
-        // formatting dock (48dp buttons + paddings + navigation bar).
-        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 10.dp, bottom = 160.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-      ) {
-        items(controller.blocks, key = { it.id }) { block ->
-          AnimatedVisibility(visible = true, enter = fadeIn(LurgMotion.fast(motionEnabled)) + scaleIn(LurgMotion.surfaceSpring(motionEnabled), initialScale = .985f)) {
-            if (readMode) DocumentReadBlock(block, controller) else DocumentBlockRow(block, controller, haptic,
-              onAdd = { insertMenu = true; formatMenu = false; listMenu = false },
-              onEditMath = { formulaDraft = FormulaDraft(it.id, it.text) })
+      Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().imePadding()) {
+        if (readMode) {
+          SelectionContainer {
+            Column(
+              Modifier.fillMaxSize().verticalScroll(scroll)
+                .padding(start = 22.dp, end = 22.dp, top = 10.dp, bottom = 150.dp)
+            ) {
+              MarkdownDocumentPreview(controller.markdown, Modifier.fillMaxWidth())
+            }
+          }
+        } else {
+          CompositionLocalProvider(
+            androidx.compose.foundation.text.selection.LocalTextSelectionColors provides selectionColors
+          ) {
+            BasicTextField(
+              value = controller.value,
+              onValueChange = controller::edit,
+              modifier = Modifier.fillMaxSize()
+                .verticalScroll(scroll)
+                .padding(start = 22.dp, end = 22.dp, top = 10.dp, bottom = 170.dp)
+                .focusRequester(focusRequester)
+                .semantics { contentDescription = "Текст заметки" },
+              textStyle = androidx.compose.ui.text.TextStyle(
+                color = EditorInk,
+                fontSize = 18.sp,
+                lineHeight = 34.sp,
+                fontFamily = FontFamily.Default
+              ),
+              cursorBrush = SolidColor(EditorAccent),
+              visualTransformation = remember { LurgMarkdownEditorTransformation(EditorAccent, EditorInk, EditorMuted, EditorField) },
+              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default, keyboardType = KeyboardType.Text),
+              decorationBox = { inner ->
+                if (controller.markdown.isEmpty()) {
+                  Text("Начните писать...", color = EditorMuted.copy(alpha = 0.55f), fontSize = 18.sp)
+                }
+                inner()
+              }
+            )
           }
         }
       }
     }
+
     if (aiMenu) Dialog(onDismissRequest = { aiMenu = false; viewModel.clearAiPreview() }) {
-      Column(Modifier.fillMaxWidth().requiredHeightIn(max = 620.dp).verticalScroll(rememberScrollState()).clip(RoundedCornerShape(22.dp)).background(LurgPanelStrong).padding(12.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { CompactIconButton("←", "Назад из AI") { aiMenu = false; viewModel.clearAiPreview() }; Text(if (controller.selectedText().isBlank()) "AI: вся заметка" else "AI: выделенный текст", color = LurgText, fontSize = 17.sp, modifier = Modifier.padding(start = 8.dp)) }
-        Text("Текст отправляется AI только после вашего разрешения. Результат применяется отдельно.", color = LurgMuted, fontSize = 12.sp)
+      Column(
+        Modifier.fillMaxWidth().requiredHeightIn(max = 620.dp).verticalScroll(rememberScrollState())
+          .clip(RoundedCornerShape(22.dp)).background(EditorPanel)
+          .border(1.dp, EditorBorder, RoundedCornerShape(22.dp)).padding(12.dp)
+      ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          CompactIconButton("←", "Назад из AI") { aiMenu = false; viewModel.clearAiPreview() }
+          Text(
+            if (controller.selectedText().isBlank()) "AI: вся заметка" else "AI: выделенный текст",
+            color = EditorInk, fontSize = 17.sp, modifier = Modifier.padding(start = 8.dp)
+          )
+        }
+        Text("Текст отправляется AI только после вашего разрешения. Результат применяется отдельно.", color = EditorMuted, fontSize = 12.sp)
         val preview = viewModel.aiPreview
         if (preview != null) AiPreviewPanel(preview, onApply = {
           val snapshot = aiSnapshot
-          if (snapshot != null && controller.applyAi(snapshot, preview.content)) { viewModel.clearAiPreview(); aiMenu = false; applyError = null }
-          else applyError = "Заметка изменилась после запроса. Отмените результат и повторите AI."
+          if (snapshot != null && controller.applyAi(snapshot, preview.content)) {
+            viewModel.clearAiPreview(); aiMenu = false; applyError = null; focusEditor()
+          } else {
+            applyError = "Заметка изменилась после запроса. Отмените результат и повторите AI."
+          }
         }, onCancel = { viewModel.clearAiPreview(); aiSnapshot = null })
-        else AiActionPanel(viewModel.aiBusy, viewModel.aiError) { action, request -> aiSnapshot = captureAi(); aiConsent = action to request }
+        else AiActionPanel(viewModel.aiBusy, viewModel.aiError) { action, request ->
+          aiSnapshot = controller.snapshot(); aiConsent = action to request
+        }
         if (applyError != null) Text(applyError.orEmpty(), color = Color(0xFFFF8CA3), fontSize = 13.sp)
       }
     }
-    aiConsent?.let { (action, request) -> AlertDialog(onDismissRequest = { aiConsent = null }, title = { Text("Разрешить обработку AI?") }, text = {
-      Text(if (aiSnapshot?.selected.isNullOrBlank()) "Будет отправлен текст всей заметки. Фотографии остаются на устройстве. Изменения появятся в предпросмотре." else "Будет отправлен только выделенный текст. Изменения появятся в предпросмотре.")
-    }, confirmButton = { TextButton({
-      val snapshot = aiSnapshot ?: captureAi()
-      viewModel.runAiAction(noteId, action, NotesRepository.blocksToMarkdown(snapshot.blocks.filterNot { it.type in setOf("image", "file") }), snapshot.selected, request)
-      aiConsent = null
-    }) { Text("Разрешить") } }, dismissButton = { TextButton({ aiConsent = null }) { Text("Отмена") } }) }
+    aiConsent?.let { (action, request) ->
+      AlertDialog(onDismissRequest = { aiConsent = null }, title = { Text("Разрешить обработку AI?") }, text = {
+        Text(
+          if (aiSnapshot?.selected.isNullOrBlank()) "Будет отправлен текст всей заметки. Фотографии остаются на устройстве. Изменения появятся в предпросмотре."
+          else "Будет отправлен только выделенный текст. Изменения появятся в предпросмотре."
+        )
+      }, confirmButton = {
+        TextButton({
+          val snapshot = aiSnapshot ?: controller.snapshot()
+          viewModel.runAiAction(noteId, action, documentTextForAi(snapshot.markdown), snapshot.selected, request)
+          aiConsent = null
+        }) { Text("Разрешить") }
+      }, dismissButton = { TextButton({ aiConsent = null }) { Text("Отмена") } })
+    }
     if (graphMenu) Dialog(onDismissRequest = { graphMenu = false }) {
-      Column(Modifier.fillMaxWidth().requiredHeightIn(max = 620.dp).verticalScroll(rememberScrollState())) {
+      Column(
+        Modifier.fillMaxWidth().requiredHeightIn(max = 620.dp).verticalScroll(rememberScrollState())
+          .clip(RoundedCornerShape(22.dp)).background(EditorPanel)
+          .border(1.dp, EditorBorder, RoundedCornerShape(22.dp)).padding(12.dp)
+      ) {
         CompactIconButton("←", "Назад из Graph") { graphMenu = false }
-        GraphFactsPanel(viewModel.graphCandidates, viewModel.graphBusy, viewModel.graphError, viewModel.graphAddedCount,
-          onAnalyze = { viewModel.openedNote?.let { viewModel.extractGraphFacts(it, NotesRepository.blocksToMarkdown(controller.blocks.filterNot { block -> block.type in setOf("image", "file") })) } },
-          onConfirm = viewModel::confirmGraphFacts, onDismiss = { viewModel.dismissGraphFacts(reject = true); graphMenu = false })
+        GraphFactsPanel(
+          viewModel.graphCandidates, viewModel.graphBusy, viewModel.graphError, viewModel.graphAddedCount,
+          onAnalyze = { viewModel.openedNote?.let { viewModel.extractGraphFacts(it, documentTextForAi(controller.markdown)) } },
+          onConfirm = viewModel::confirmGraphFacts,
+          onDismiss = { viewModel.dismissGraphFacts(reject = true); graphMenu = false }
+        )
       }
     }
+
     AnimatedVisibility(
       visible = insertMenu,
       enter = fadeIn(LurgMotion.fast(motionEnabled)) + scaleIn(LurgMotion.surfaceSpring(motionEnabled), initialScale = .94f) + slideInVertically(LurgMotion.standard(motionEnabled)) { it / 8 },
       exit = fadeOut(LurgMotion.fast(motionEnabled)) + scaleOut(LurgMotion.fast(motionEnabled), targetScale = .96f) + slideOutVertically(LurgMotion.fast(motionEnabled)) { it / 10 },
       modifier = Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 80.dp)
     ) {
-      DocumentInsertMenu(onBack = { insertMenu = false },
+      DocumentInsertMenu(
+        onBack = { insertMenu = false },
         onPhoto = { gallery.launch(arrayOf("image/*")) },
         onCamera = {
           cameraError = null
@@ -1916,71 +1998,126 @@ private fun BlockDocumentEditor(
             pendingCameraPath = null
             cameraError = "Не удалось подготовить место для фотографии"
           } else if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            runCatching { camera.launch(uri) }.onFailure { if (it is CancellationException) throw it; cameraError = "Не удалось открыть камеру" }
+            runCatching { camera.launch(uri) }.onFailure {
+              if (it is CancellationException) throw it
+              cameraError = "Не удалось открыть камеру"
+            }
           } else {
             cameraPermission.launch(android.Manifest.permission.CAMERA)
           }
         },
-        onType = { type -> controller.transformActive(type); insertMenu = false },
-        onDivider = { controller.insertDivider(); insertMenu = false },
+        onType = { type -> controller.applyBlockType(type); insertMenu = false; focusEditor() },
+        onDivider = { controller.insertDivider(); insertMenu = false; focusEditor() },
         onFormula = { insertMenu = false; formulaDraft = FormulaDraft(null, ""); keyboard?.hide() },
       )
     }
+
     if (!readMode) {
       Column(Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
         AnimatedVisibility(formatMenu || listMenu, enter = fadeIn(LurgMotion.fast(motionEnabled)), exit = fadeOut(LurgMotion.fast(motionEnabled))) {
-          Column(Modifier.fillMaxWidth().requiredHeightIn(max = LocalConfiguration.current.screenHeightDp.dp * .43f).clip(RoundedCornerShape(18.dp)).background(LurgPanelStrong).verticalScroll(rememberScrollState()).padding(12.dp)) {
+          Column(
+            Modifier.fillMaxWidth().requiredHeightIn(max = LocalConfiguration.current.screenHeightDp.dp * .43f)
+              .clip(RoundedCornerShape(18.dp)).background(EditorPanel)
+              .border(1.dp, EditorBorder, RoundedCornerShape(18.dp))
+              .verticalScroll(rememberScrollState()).padding(12.dp)
+          ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
               CompactIconButton("←", "Назад из форматирования") { formatMenu = false; listMenu = false }
-              Text(if (formatMenu) "Форматирование" else "Структура", color = LurgText, fontSize = 17.sp, modifier = Modifier.padding(start = 8.dp))
+              Text(if (formatMenu) "Форматирование" else "Структура", color = EditorInk, fontSize = 17.sp, modifier = Modifier.padding(start = 8.dp))
             }
             if (formatMenu) {
               Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                EditorToolButton("B", "Жирный") { controller.formatInline("bold") }
-                EditorToolButton("I", "Курсив") { controller.formatInline("italic") }
-                EditorToolButton("S̶", "Зачёркнутый") { controller.formatInline("strike") }
-                EditorToolButton("‹›", "Код в строке") { controller.formatInline("code") }
-                EditorToolButton("↗", "Ссылка") { linkLabel = controller.selectedText(); linkUrl = "https://"; linkError = null; linkMenu = true }
+                EditorToolButton("B", "Жирный") { controller.bold(); focusEditor() }
+                EditorToolButton("I", "Курсив") { controller.italic(); focusEditor() }
+                EditorToolButton("S̶", "Зачёркнутый") { controller.strike(); focusEditor() }
+                EditorToolButton("‹›", "Код в строке") { controller.inlineCode(); focusEditor() }
+                EditorToolButton("↗", "Ссылка") {
+                  linkLabel = controller.selectedText(); linkUrl = "https://"; linkError = null; linkMenu = true
+                }
               }
               Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("Текст" to "paragraph", "H1" to "heading1", "H2" to "heading2", "H3" to "heading3").forEach { (label, type) -> EditorToolButton(label, label) { controller.transformActive(type) } }
+                listOf("Абзац" to "paragraph", "H1" to "heading1", "H2" to "heading2", "H3" to "heading3").forEach { (label, type) ->
+                  EditorToolButton(label, label) { controller.applyBlockType(type); focusEditor() }
+                }
               }
             } else {
-              listOf("Без списка" to "paragraph", "С маркировкой" to "bullet", "С номерами" to "numbered", "Чек-лист" to "checklist", "Цитата" to "quote", "Блок кода" to "code").forEach { (label, type) ->
-                Text(label, color = LurgText, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { controller.transformActive(type); listMenu = false }.padding(12.dp))
+              listOf(
+                "Без списка" to "paragraph",
+                "С маркировкой" to "bullet",
+                "С номерами" to "numbered",
+                "Чек-лист" to "checklist",
+                "Цитата" to "quote",
+                "Блок кода" to "code"
+              ).forEach { (label, type) ->
+                Text(
+                  label, color = EditorInk, fontSize = 16.sp,
+                  modifier = Modifier.fillMaxWidth().clickable { controller.applyBlockType(type); listMenu = false; focusEditor() }.padding(12.dp)
+                )
               }
             }
           }
         }
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(LurgPanelStrong).padding(horizontal = 4.dp, vertical = 5.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+        Row(
+          Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(EditorPanel)
+            .border(1.dp, EditorBorder, RoundedCornerShape(18.dp))
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+          horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
           EditorToolButton("AI", "AI для заметки") { dismissMenus(); aiMenu = true; keyboard?.hide() }
           EditorToolButton("Aa", "Форматирование", active = formatMenu) { formatMenu = !formatMenu; listMenu = false; insertMenu = false }
-          EditorToolButton("Σ", "Формула или химия") { dismissMenus(); formulaDraft = FormulaDraft(null, ""); keyboard?.hide() }
+          EditorToolButton("Σ", "Формула") {
+            dismissMenus()
+            controller.insertFormulaTemplate(display = false)
+            focusEditor()
+          }
           EditorToolButton("☷", "Списки и блоки", active = listMenu) { listMenu = !listMenu; formatMenu = false; insertMenu = false }
-          EditorToolButton("▦", "Вставить таблицу") { dismissMenus(); controller.insertTable(); keyboard?.hide() }
+          EditorToolButton("▦", "Вставить таблицу") { dismissMenus(); controller.insertTable(); focusEditor() }
           EditorToolButton("+", "Вставить", active = insertMenu) { insertMenu = !insertMenu; formatMenu = false; listMenu = false }
           EditorToolButton("✓", "Готово") { keyboard?.hide(); dismissMenus(); onClose() }
         }
       }
     }
-    if (linkMenu) AlertDialog(onDismissRequest = { linkMenu = false }, title = { Row(verticalAlignment = Alignment.CenterVertically) { CompactIconButton("←", "Назад из ссылки") { linkMenu = false }; Text("Добавить ссылку", modifier = Modifier.padding(start = 8.dp)) } }, text = {
-      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        AuthField(linkLabel, { linkLabel = it }, "Текст ссылки", KeyboardType.Text, ImeAction.Next)
-        AuthField(linkUrl, { linkUrl = it }, "https://…", KeyboardType.Uri, ImeAction.Done)
-        linkError?.let { Text(it, color = Color(0xFFFF8797)) }
-      }
-    }, confirmButton = { TextButton(onClick = { if (controller.insertLink(linkLabel, linkUrl.trim())) linkMenu = false else linkError = "Укажите ссылку http://, https:// или mailto:" }) { Text("Добавить") } }, dismissButton = { TextButton(onClick = { linkMenu = false }) { Text("Отмена") } }, containerColor = LurgPanelStrong, titleContentColor = LurgText, textContentColor = LurgText)
+
+    if (linkMenu) AlertDialog(
+      onDismissRequest = { linkMenu = false },
+      title = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          CompactIconButton("←", "Назад из ссылки") { linkMenu = false }
+          Text("Добавить ссылку", modifier = Modifier.padding(start = 8.dp))
+        }
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          AuthField(linkLabel, { linkLabel = it }, "Текст ссылки", KeyboardType.Text, ImeAction.Next)
+          AuthField(linkUrl, { linkUrl = it }, "https://…", KeyboardType.Uri, ImeAction.Done)
+          linkError?.let { Text(it, color = Color(0xFFFF8797)) }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          if (controller.insertLink(linkLabel, linkUrl.trim())) { linkMenu = false; focusEditor() }
+          else linkError = "Укажите ссылку http://, https:// или mailto:"
+        }) { Text("Добавить") }
+      },
+      dismissButton = { TextButton(onClick = { linkMenu = false }) { Text("Отмена") } },
+      containerColor = EditorPanel,
+      titleContentColor = EditorInk,
+      textContentColor = EditorInk
+    )
     AnimatedVisibility(visible = cameraError != null, enter = fadeIn(tween(120)), exit = fadeOut(tween(100)), modifier = Modifier.align(Alignment.BottomCenter).imePadding().padding(22.dp)) {
-      Text(cameraError.orEmpty(), color = LurgText, fontSize = 14.sp, modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(LurgPanelStrong).padding(horizontal = 14.dp, vertical = 10.dp))
+      Text(
+        cameraError.orEmpty(), color = EditorInk, fontSize = 14.sp,
+        modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(EditorPanel).border(1.dp, EditorBorder, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 10.dp)
+      )
     }
     formulaDraft?.let { draft ->
       FormulaComposerDialog(
         draft = draft,
         onDismiss = { formulaDraft = null },
         onApply = { latex, display ->
-          if (draft.blockId == null) controller.insertMath(latex, display)
-          else controller.updateMath(draft.blockId, latex)
+          controller.insertLatex(latex, display)
           formulaDraft = null
+          focusEditor()
         },
       )
     }
@@ -2009,8 +2146,11 @@ private suspend fun copyImageIntoDocument(context: android.content.Context, sour
 
 @Composable
 private fun DocumentInsertMenu(onBack: () -> Unit, onPhoto: () -> Unit, onCamera: () -> Unit, onType: (String) -> Unit, onDivider: () -> Unit, onFormula: () -> Unit) {
-  Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(LurgPanelStrong).padding(14.dp)) {
-    Row(verticalAlignment = Alignment.CenterVertically) { CompactIconButton("←", "Назад из вставки", onClick = onBack); Text("Вставить", color = LurgText, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp)) }
+  Column(
+    Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(EditorPanel)
+      .border(1.dp, EditorBorder, RoundedCornerShape(22.dp)).padding(14.dp)
+  ) {
+    Row(verticalAlignment = Alignment.CenterVertically) { CompactIconButton("←", "Назад из вставки", onClick = onBack); Text("Вставить", color = EditorInk, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp)) }
     Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) { DocumentMenuItem("Фото", "▧", onPhoto, Modifier.weight(1f)); DocumentMenuItem("Камера", "◉", onCamera, Modifier.weight(1f)); DocumentMenuItem("Заголовок", "H", { onType("heading1") }, Modifier.weight(1f)) }
     Spacer(Modifier.height(7.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) { DocumentMenuItem("Список", "☷", { onType("bullet") }, Modifier.weight(1f)); DocumentMenuItem("Чек-лист", "✓", { onType("checklist") }, Modifier.weight(1f)); DocumentMenuItem("Цитата", "❝", { onType("quote") }, Modifier.weight(1f)) }
@@ -2023,84 +2163,17 @@ private fun DocumentInsertMenu(onBack: () -> Unit, onPhoto: () -> Unit, onCamera
 
 @Composable
 private fun DocumentMenuItem(label: String, mark: String, onClick: () -> Unit, modifier: Modifier) {
-  Column(modifier.lurgPressable(onClick).clip(RoundedCornerShape(12.dp)).background(LurgField).padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-    Text(mark, color = LurgAccent, fontSize = 18.sp); Spacer(Modifier.height(3.dp)); Text(label, color = LurgText, fontSize = 10.sp)
+  Column(modifier.lurgPressable(onClick).clip(RoundedCornerShape(12.dp)).background(EditorField).padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Text(mark, color = EditorAccent, fontSize = 18.sp); Spacer(Modifier.height(3.dp)); Text(label, color = EditorInk, fontSize = 10.sp)
   }
 }
 
 @Composable
 private fun EditorToolButton(label: String, description: String, enabled: Boolean = true, active: Boolean = false, onClick: () -> Unit) {
   Box(Modifier.requiredHeightIn(min = 48.dp).width(if (label == "Graph") 58.dp else 48.dp)
-    .clip(RoundedCornerShape(13.dp)).background(if (active) LurgBlue.copy(alpha = .18f) else Color.Transparent)
+    .clip(RoundedCornerShape(13.dp)).background(if (active) EditorAccent.copy(alpha = .18f) else Color.Transparent)
     .semantics { contentDescription = description }.lurgPressable(onClick, enabled), contentAlignment = Alignment.Center) {
-    Text(label, color = if (!enabled) LurgMuted.copy(alpha = .35f) else if (active) LurgBlue else LurgText, fontSize = if (label == "Graph") 12.sp else 20.sp)
-  }
-}
-
-@Composable
-private fun DocumentReadBlock(block: DocumentBlock, controller: BlockDocumentController) {
-  when (block.type) {
-    "image" -> {
-      if (block.uri?.startsWith("content://") == true || block.uri?.startsWith("file://") == true) {
-        AsyncImage(model = block.uri, contentDescription = "Изображение в заметке", contentScale = ContentScale.Fit,
-          modifier = Modifier.fillMaxWidth().aspectRatio(((block.width ?: 4).toFloat() / (block.height ?: 3)).coerceIn(.55f, 2.2f)).clip(RoundedCornerShape(12.dp)))
-      } else Text("Изображение по ссылке", color = LurgMuted, fontSize = 15.sp)
-    }
-    "file" -> Text("Прикреплённый файл", color = LurgBlue, fontSize = 16.sp)
-    "math" -> MathFormula(
-      remember(block.text) { parseMath(block.text) },
-      style = androidx.compose.ui.text.TextStyle(color = LurgText, fontSize = 19.sp, lineHeight = 28.sp),
-      modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-    )
-    "numbered" -> InlineMarkdownText("${controller.numberedIndex(block.id)}. ${block.text}", style = androidx.compose.ui.text.TextStyle(color = LurgText, fontSize = 18.sp, lineHeight = 27.sp))
-    else -> SelectionContainer { MarkdownDocumentPreview(NotesRepository.blocksToMarkdown(listOf(block))) }
-  }
-}
-
-@Composable
-private fun DocumentBlockRow(block: DocumentBlock, controller: BlockDocumentController, haptic: androidx.compose.ui.hapticfeedback.HapticFeedback, onAdd: () -> Unit, onEditMath: (DocumentBlock) -> Unit) {
-  when (block.type) {
-    "image" -> DocumentImageBlock(block, controller)
-    "math" -> DocumentMathBlock(block, onEdit = { onEditMath(block) }, onDelete = { controller.delete(block.id) })
-    "table" -> LegacyTableBlock(block, controller)
-    "file" -> Text("Файл", color = LurgBlue, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LurgGlass).padding(14.dp))
-    "divider" -> Box(Modifier.fillMaxWidth().padding(vertical = 13.dp).height(1.dp).background(LurgMuted.copy(alpha = .35f)))
-    "checklist" -> Row(verticalAlignment = Alignment.Top) {
-      ChecklistToggle(checked = block.checked, onToggle = { controller.toggleChecked(block.id); haptic.performHapticFeedback(HapticFeedbackType.LongPress) })
-      Spacer(Modifier.width(11.dp)); DocumentTextBlock(block, controller, Modifier.weight(1f), if (block.checked) LurgMuted else LurgText, 19, FontWeight.Normal, "Задача", onAdd)
-    }
-    "bullet" -> Row(verticalAlignment = Alignment.Top) { Text("•", color = LurgAccent, fontSize = 24.sp, modifier = Modifier.width(28.dp)); DocumentTextBlock(block, controller, Modifier.weight(1f), LurgText, 18, FontWeight.Normal, "Пункт", onAdd) }
-    "numbered" -> Row(verticalAlignment = Alignment.Top) { Text("${controller.numberedIndex(block.id)}.", color = LurgMuted, fontSize = 18.sp, modifier = Modifier.width(30.dp).padding(top = 3.dp)); DocumentTextBlock(block, controller, Modifier.weight(1f), LurgText, 19, FontWeight.Normal, "Пункт", onAdd) }
-    "quote" -> Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LurgField).padding(12.dp)) { Box(Modifier.width(3.dp).height(42.dp).background(LurgAccent)); Spacer(Modifier.width(12.dp)); DocumentTextBlock(block, controller, Modifier.weight(1f), LurgText, 17, FontWeight.Normal, "Цитата", onAdd) }
-    "code" -> DocumentTextBlock(block, controller, Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LurgField).padding(13.dp), LurgText, 15, FontWeight.Normal, "Код", onAdd)
-    else -> DocumentTextBlock(block, controller, Modifier.fillMaxWidth(), LurgText, when (block.type) { "heading1" -> 30; "heading2" -> 24; "heading3" -> 20; else -> 18 }, if (block.type.startsWith("heading")) FontWeight.Bold else FontWeight.Normal, if (block.type.startsWith("heading")) "Заголовок" else "Текст · Σ — формула", onAdd)
-  }
-}
-
-@Composable
-private fun LegacyTableBlock(block: DocumentBlock, controller: BlockDocumentController) {
-  val rows = remember(block.id, block.text) { parseLegacyTable(block.text) }
-  Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).clip(RoundedCornerShape(12.dp)).background(LurgGlass).padding(8.dp)) {
-    rows.forEachIndexed { rowIndex, cells ->
-      Row(Modifier.padding(vertical = 4.dp)) {
-        cells.forEachIndexed { columnIndex, cell ->
-          BasicTextField(
-            value = cell,
-            onValueChange = { controller.updateTableCell(block.id, rowIndex, columnIndex, it) },
-            singleLine = false,
-            textStyle = androidx.compose.ui.text.TextStyle(color = if (rowIndex == 0) LurgText else LurgMuted, fontSize = 14.sp, fontWeight = if (rowIndex == 0) FontWeight.SemiBold else FontWeight.Normal),
-            cursorBrush = SolidColor(LurgBlue),
-            modifier = Modifier.width(180.dp).requiredHeightIn(min = 42.dp).padding(horizontal = 6.dp, vertical = 8.dp),
-            decorationBox = { inner -> if (cell.isBlank()) Text("", color = LurgMuted); inner() }
-          )
-        }
-      }
-      if (rowIndex == 0) Box(Modifier.fillMaxWidth().height(1.dp).background(LurgMuted.copy(alpha = .25f)))
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-      DocumentMenuItem("+ строка", "+", { controller.addTableRow(block.id) }, Modifier.width(120.dp))
-      DocumentMenuItem("+ колонка", "+", { controller.addTableColumn(block.id) }, Modifier.width(130.dp))
-    }
+    Text(label, color = if (!enabled) LurgMuted.copy(alpha = .35f) else if (active) EditorAccent else LurgText, fontSize = if (label == "Graph") 12.sp else 20.sp)
   }
 }
 
@@ -2108,61 +2181,7 @@ private fun parseLegacyTable(markdown: String): List<List<String>> = pro.lurg.no
 
 private fun tableToMarkdown(rows: List<List<String>>): String = pro.lurg.notes.editor.MarkdownTables.serialize(rows)
 
-@Composable
-private fun DocumentTextBlock(block: DocumentBlock, controller: BlockDocumentController, modifier: Modifier, color: Color, size: Int, weight: FontWeight, placeholder: String, onAdd: () -> Unit) {
-  val requester = remember(block.id) { FocusRequester() }
-  val keyboard = LocalSoftwareKeyboardController.current
-  val bring = rememberBringIntoViewModifier(modifier.focusRequester(requester).requiredHeightIn(min = 32.dp))
-    .onFocusEvent { if (it.isFocused) controller.activate(block.id) }
-    .onPreviewKeyEvent { event -> if (event.type == KeyEventType.KeyDown && event.key == Key.Backspace && block.text.isEmpty()) { controller.backspaceOnEmpty(block.id); true } else false }
-  LaunchedEffect(controller.focusToken) { if (controller.focusBlockId == block.id) { delay(24); requester.requestFocus(); keyboard?.show() } }
-  var field by remember(block.id) { mutableStateOf(TextFieldValue(block.text)) }
-  if (field.text != block.text) field = field.copy(text = block.text, selection = TextRange(field.selection.end.coerceAtMost(block.text.length)), composition = null)
-  LaunchedEffect(controller.focusToken) {
-    if (controller.focusBlockId == block.id) {
-      val range = controller.selection
-      field = field.copy(selection = TextRange(range.start.coerceIn(0, block.text.length), range.end.coerceIn(0, block.text.length)))
-    }
-  }
-  BasicTextField(value = field, onValueChange = { value ->
-    field = value; controller.select(block.id, value)
-    if (value.text != block.text) when (value.text.trim().lowercase()) {
-      "/image" -> { controller.activate(block.id); onAdd() }
-      "/divider" -> { controller.activate(block.id); controller.insertDivider() }
-      else -> controller.edit(block.id, value.text)
-    }
-  }, visualTransformation = if (block.type == "code") VisualTransformation.None else remember { InlineMarkdownTransformation() },
-    textStyle = androidx.compose.ui.text.TextStyle(color = color, fontSize = size.sp, lineHeight = (size + 8).sp, fontWeight = weight,
-      fontFamily = if (block.type == "code") FontFamily.Monospace else FontFamily.Default,
-      textDecoration = if (block.checked) TextDecoration.LineThrough else TextDecoration.None),
-    cursorBrush = SolidColor(LurgBlue), modifier = bring.fillMaxWidth().semantics { contentDescription = if (block.type.startsWith("heading")) "Заголовок заметки" else "Текст заметки" },
-    decorationBox = { inner -> if (block.text.isEmpty()) Text(placeholder, color = LurgMuted.copy(alpha = .5f), fontSize = size.sp, fontWeight = weight); inner() })
-}
-
 internal data class FormulaDraft(val blockId: String?, val latex: String)
-
-@Composable
-private fun DocumentMathBlock(block: DocumentBlock, onEdit: () -> Unit, onDelete: () -> Unit) {
-  val formula = remember(block.text) { parseMath(block.text) }
-  Column(
-    Modifier.fillMaxWidth()
-      .clip(RoundedCornerShape(14.dp))
-      .background(LurgField)
-      .clickable(onClick = onEdit)
-      .semantics { contentDescription = "Формула, нажмите чтобы изменить" }
-      .padding(12.dp),
-  ) {
-    MathFormula(
-      formula,
-      style = androidx.compose.ui.text.TextStyle(color = LurgText, fontSize = 19.sp, lineHeight = 28.sp),
-      modifier = Modifier.fillMaxWidth(),
-    )
-    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text("Σ Формула · нажмите, чтобы изменить", color = LurgMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
-      Text("Удалить", color = LurgMuted, fontSize = 11.sp, modifier = Modifier.clickable(onClick = onDelete).padding(horizontal = 6.dp, vertical = 4.dp))
-    }
-  }
-}
 
 @Composable
 internal fun FormulaComposerDialog(
@@ -2194,14 +2213,14 @@ internal fun FormulaComposerDialog(
         .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * .88f)
         .verticalScroll(rememberScrollState())
         .clip(RoundedCornerShape(22.dp))
-        .background(LurgPanelStrong)
+        .background(EditorPanel)
         .padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (editing) "Изменить формулу" else "Формула", color = LurgText, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(if (editing) "Изменить формулу" else "Формула", color = EditorInk, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.weight(1f))
-        TextButton(onClick = onDismiss) { Text("Закрыть", color = LurgMuted) }
+        TextButton(onClick = onDismiss) { Text("Закрыть", color = EditorMuted) }
       }
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FormulaChip("Просто", selected = !advanced) { advanced = false }
@@ -2214,19 +2233,19 @@ internal fun FormulaComposerDialog(
         BasicTextField(
           value = simple,
           onValueChange = { simple = it },
-          textStyle = androidx.compose.ui.text.TextStyle(color = LurgText, fontSize = 18.sp, lineHeight = 26.sp),
-          cursorBrush = SolidColor(LurgBlue),
+          textStyle = androidx.compose.ui.text.TextStyle(color = EditorInk, fontSize = 18.sp, lineHeight = 26.sp),
+          cursorBrush = SolidColor(EditorAccent),
           modifier = Modifier.fillMaxWidth().heightIn(min = 92.dp)
-            .clip(RoundedCornerShape(12.dp)).background(LurgField)
+            .clip(RoundedCornerShape(12.dp)).background(EditorField)
             .semantics { contentDescription = "Ввод химической формулы" }
             .padding(12.dp),
           decorationBox = { inner ->
-            if (simple.text.isEmpty()) Text("H2O, SO4^2-, NH4+, ->, <=>", color = LurgMuted.copy(alpha = .65f), fontSize = 18.sp)
+            if (simple.text.isEmpty()) Text("H2O, SO4^2-, NH4+, ->, <=>", color = EditorMuted.copy(alpha = .65f), fontSize = 18.sp)
             inner()
           },
         )
         Text("Пишите как в тетради. Цифры после элемента станут нижним индексом, знак в конце — зарядом, | разделит колонки таблицы.",
-          color = LurgMuted, fontSize = 12.sp)
+          color = EditorMuted, fontSize = 12.sp)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           listOf(
             "H₂O" to "H2O", "CO₂" to "CO2", "NH₄⁺" to "NH4+", "SO₄²⁻" to "SO4^2-",
@@ -2245,30 +2264,30 @@ internal fun FormulaComposerDialog(
         BasicTextField(
           value = latex,
           onValueChange = { latex = it },
-          textStyle = androidx.compose.ui.text.TextStyle(color = LurgText, fontSize = 16.sp, lineHeight = 24.sp, fontFamily = FontFamily.Monospace),
-          cursorBrush = SolidColor(LurgBlue),
+          textStyle = androidx.compose.ui.text.TextStyle(color = EditorInk, fontSize = 16.sp, lineHeight = 24.sp, fontFamily = FontFamily.Monospace),
+          cursorBrush = SolidColor(EditorAccent),
           modifier = Modifier.fillMaxWidth().heightIn(min = 92.dp)
-            .clip(RoundedCornerShape(12.dp)).background(LurgField)
+            .clip(RoundedCornerShape(12.dp)).background(EditorField)
             .semantics { contentDescription = "Ввод LaTeX" }
             .padding(12.dp),
           decorationBox = { inner ->
-            if (latex.text.isEmpty()) Text("\\text{H}_2\\text{O}", color = LurgMuted.copy(alpha = .65f), fontSize = 16.sp)
+            if (latex.text.isEmpty()) Text("\\text{H}_2\\text{O}", color = EditorMuted.copy(alpha = .65f), fontSize = 16.sp)
             inner()
           },
         )
         Text("LaTeX: \\text{...}, \\frac{...}{...}, \\begin{array}{l|l|l} ... \\end{array}",
-          color = LurgMuted, fontSize = 12.sp)
+          color = EditorMuted, fontSize = 12.sp)
       }
-      Text("Предпросмотр", color = LurgMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+      Text("Предпросмотр", color = EditorMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
       Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LurgGlass).padding(12.dp)) {
         if (formula != null) {
           MathFormula(
             formula,
-            style = androidx.compose.ui.text.TextStyle(color = LurgText, fontSize = 20.sp, lineHeight = 28.sp),
+            style = androidx.compose.ui.text.TextStyle(color = EditorInk, fontSize = 20.sp, lineHeight = 28.sp),
             modifier = Modifier.fillMaxWidth(),
           )
         } else {
-          Text("Введите формулу — здесь появится готовый вид", color = LurgMuted, fontSize = 15.sp)
+          Text("Введите формулу — здесь появится готовый вид", color = EditorMuted, fontSize = 15.sp)
         }
       }
       if (!editing) {
@@ -2291,771 +2310,13 @@ internal fun FormulaComposerDialog(
 private fun FormulaChip(label: String, selected: Boolean = false, onClick: () -> Unit) {
   Text(
     label,
-    color = if (selected) LurgText else LurgMuted,
+    color = if (selected) EditorInk else EditorMuted,
     fontSize = 13.sp,
     modifier = Modifier.clip(RoundedCornerShape(10.dp))
-      .background(if (selected) LurgBlue.copy(alpha = .25f) else LurgField)
+      .background(if (selected) EditorAccent.copy(alpha = .25f) else EditorField)
       .clickable(onClick = onClick)
       .padding(horizontal = 11.dp, vertical = 8.dp),
   )
-}
-
-@Composable
-private fun DocumentImageBlock(block: DocumentBlock, controller: BlockDocumentController) {
-  val ratio = ((block.width ?: 4).toFloat() / (block.height ?: 3).toFloat()).coerceIn(.55f, 2.2f)
-  val motionEnabled = rememberLurgMotionEnabled()
-  Column(Modifier.fillMaxWidth().animateContentSize(LurgMotion.standard(motionEnabled))) {
-    AsyncImage(model = ImageRequest.Builder(LocalContext.current).data(block.uri).crossfade(LurgMotion.FastMillis).build(), contentDescription = "Изображение в заметке", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(14.dp)).background(LurgField).lurgPressable(onClick = { controller.activate(block.id) }))
-    Spacer(Modifier.height(5.dp))
-    Text("Фото хранится только на этом устройстве", color = LurgMuted, fontSize = 11.sp)
-    Text("+ продолжить", color = LurgMuted.copy(alpha = .7f), fontSize = 13.sp, modifier = Modifier.clickable { controller.submit(block.id) }.padding(vertical = 4.dp))
-  }
-}
-
-@Composable
-private fun ChecklistToggle(checked: Boolean, onToggle: () -> Unit) {
-  val motionEnabled = rememberLurgMotionEnabled()
-  val fill by animateColorAsState(if (checked) LurgAccent else LurgMuted.copy(alpha = .45f), LurgMotion.fast(motionEnabled), label = "check-fill")
-  val scale by animateFloatAsState(if (checked) 1f else .86f, LurgMotion.checkSpring(motionEnabled), label = "check-scale")
-  Box(
-    Modifier.padding(top = 5.dp).size(21.dp).graphicsLayer { scaleX = scale; scaleY = scale }
-      .clip(RoundedCornerShape(7.dp)).background(fill).lurgPressable(onToggle),
-    contentAlignment = Alignment.Center
-  ) {
-    AnimatedVisibility(checked, enter = fadeIn(LurgMotion.fast(motionEnabled)) + scaleIn(LurgMotion.checkSpring(motionEnabled), initialScale = .45f), exit = fadeOut(LurgMotion.fast(motionEnabled))) {
-      Text("✓", color = LurgVoid, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-    }
-  }
-}
-
-private class VisualEditorController(initialMarkdown: String) {
-  var markdown by mutableStateOf(initialMarkdown)
-    private set
-  var activeBlockIndex by mutableStateOf(0)
-  var focusRequestIndex by mutableStateOf<Int?>(null)
-    private set
-  var focusRequestToken by mutableStateOf(0)
-    private set
-  var onChanged: ((String) -> Unit)? = null
-  private val undoStack = ArrayDeque<String>()
-  private val redoStack = ArrayDeque<String>()
-
-  fun updateMarkdown(next: String) {
-    if (next == markdown) return
-    undoStack.addLast(markdown)
-    redoStack.clear()
-    markdown = next
-    onChanged?.invoke(next)
-  }
-
-  fun replaceBlock(index: Int, block: VisualMdBlock) {
-    val blocks = parseVisualMarkdown(markdown).toMutableList()
-    if (blocks.isEmpty()) blocks += VisualMdBlock.Paragraph("")
-    val safeIndex = index.coerceIn(0, blocks.lastIndex)
-    blocks[safeIndex] = block
-    activeBlockIndex = safeIndex
-    updateBlocks(blocks)
-  }
-
-  fun insertMarkdown(value: String) {
-    val next = if (markdown.isBlank()) value.trim('\n') else markdown.trimEnd() + "\n" + value.trim('\n')
-    updateMarkdown(next)
-    activeBlockIndex = parseVisualMarkdown(next).lastIndex.coerceAtLeast(0)
-  }
-
-  fun insertBlock(index: Int, block: VisualMdBlock) {
-    val blocks = parseVisualMarkdown(markdown).toMutableList()
-    val safeIndex = index.coerceIn(0, blocks.size)
-    blocks.add(safeIndex, block)
-    activeBlockIndex = safeIndex
-    updateBlocks(blocks)
-  }
-
-  /** Enter always creates a real sibling block, never a literal newline inside a list item. */
-  fun submitBlock(index: Int, value: String) {
-    val blocks = parseVisualMarkdown(markdown).toMutableList()
-    if (blocks.isEmpty()) blocks += VisualMdBlock.Paragraph("")
-    val safeIndex = index.coerceIn(0, blocks.lastIndex)
-    val current = blocks[safeIndex]
-    val clean = value.replace("\n", "")
-    if (current.isListItem() && clean.isBlank()) {
-      blocks[safeIndex] = VisualMdBlock.Paragraph("")
-      activeBlockIndex = safeIndex
-      updateBlocks(blocks, safeIndex)
-      return
-    }
-    blocks[safeIndex] = current.withEditedText(clean)
-    val next = current.continuation()
-    blocks.add(safeIndex + 1, next)
-    activeBlockIndex = safeIndex + 1
-    updateBlocks(blocks, safeIndex + 1)
-  }
-
-  /** Handles both the IME Enter key and multi-line paste without losing list structure. */
-  fun editBlock(index: Int, value: String) {
-    if (!value.contains('\n')) {
-      val blocks = parseVisualMarkdown(markdown).toMutableList()
-      if (blocks.isEmpty()) blocks += VisualMdBlock.Paragraph("")
-      val safeIndex = index.coerceIn(0, blocks.lastIndex)
-      replaceBlock(safeIndex, blocks[safeIndex].withEditedText(value))
-      return
-    }
-    val blocks = parseVisualMarkdown(markdown).toMutableList()
-    if (blocks.isEmpty()) blocks += VisualMdBlock.Paragraph("")
-    val safeIndex = index.coerceIn(0, blocks.lastIndex)
-    val current = blocks[safeIndex]
-    val pieces = value.replace("\r\n", "\n").split('\n')
-    if (current.isListItem() && pieces.size == 2 && pieces.all { it.isBlank() }) {
-      blocks[safeIndex] = VisualMdBlock.Paragraph("")
-      updateBlocks(blocks, safeIndex)
-      return
-    }
-    blocks[safeIndex] = current.withEditedText(pieces.first())
-    var insertAt = safeIndex + 1
-    pieces.drop(1).forEach { piece ->
-      blocks.add(insertAt, current.withEditedText(piece))
-      insertAt += 1
-    }
-    val focusIndex = (insertAt - 1).coerceAtLeast(safeIndex)
-    activeBlockIndex = focusIndex
-    updateBlocks(blocks, focusIndex)
-  }
-
-  fun backspaceOnEmptyListItem(index: Int) {
-    val blocks = parseVisualMarkdown(markdown).toMutableList()
-    if (blocks.isEmpty()) return
-    val safeIndex = index.coerceIn(0, blocks.lastIndex)
-    val block = blocks[safeIndex]
-    if (!block.isListItem() || block.plainText().isNotBlank()) return
-    blocks[safeIndex] = if (block.listLevel() > 0) block.withLevel(block.listLevel() - 1) else VisualMdBlock.Paragraph("")
-    updateBlocks(blocks, safeIndex)
-  }
-
-  fun replaceSelectedOrAll(value: String) = insertMarkdown(value)
-  fun selectedTextOrAll(): String = markdown
-  fun undo() {
-    val previous = undoStack.pollLast() ?: return
-    redoStack.addLast(markdown)
-    markdown = previous
-    onChanged?.invoke(previous)
-  }
-  fun redo() {
-    val next = redoStack.pollLast() ?: return
-    undoStack.addLast(markdown)
-    markdown = next
-    onChanged?.invoke(next)
-  }
-
-  fun paragraph() = changeActive { VisualMdBlock.Paragraph(it.plainText()) }
-  fun heading(level: Int) = changeActive { VisualMdBlock.Heading(level, it.plainText()) }
-  fun bullet() = changeActive { VisualMdBlock.Bullet(it.plainText()) }
-  fun numbered() = changeActive { VisualMdBlock.Numbered(1, it.plainText()) }
-  fun checklist() = changeActive { VisualMdBlock.Checklist(false, it.plainText()) }
-  fun quote() = changeActive { VisualMdBlock.Quote(it.plainText()) }
-  fun collapse() = changeActive { VisualMdBlock.Collapse(it.plainText().ifBlank { "Сворачиваемый блок" }) }
-  fun bold() = changeActiveText { toggleInlineMark(it, "bold") }
-  fun italic() = changeActiveText { toggleInlineMark(it, "italic") }
-  fun strike() = changeActiveText { toggleInlineMark(it, "strike") }
-  fun inlineCode() = changeActiveText { toggleInlineMark(it, "code") }
-  fun codeBlock() = changeActive { VisualMdBlock.Code(it.plainText()) }
-  fun divider() = insertBlock(activeBlockIndex + 1, VisualMdBlock.Divider)
-  fun insertLatex() = insertMarkdown("$$\nE = mc^2\n$$")
-  fun insertEmoji(value: String) = insertMarkdown(value)
-
-  private fun updateBlocks(source: MutableList<VisualMdBlock>, focusIndex: Int? = null) {
-    val normalized = normalizeListNumbers(source)
-    updateMarkdown(normalized.joinToString("\n") { it.toMarkdown() })
-    focusIndex?.let {
-      focusRequestIndex = it
-      focusRequestToken += 1
-    }
-  }
-
-  private fun changeActive(transform: (VisualMdBlock) -> VisualMdBlock) {
-    val blocks = parseVisualMarkdown(markdown).ifEmpty { listOf(VisualMdBlock.Paragraph("")) }
-    val index = activeBlockIndex.coerceIn(0, blocks.lastIndex)
-    replaceBlock(index, transform(blocks[index]))
-  }
-
-  private fun changeActiveText(transform: (String) -> String) {
-    changeActive {
-      when (it) {
-        is VisualMdBlock.Paragraph -> it.copy(text = transform(it.text))
-        is VisualMdBlock.Heading -> it.copy(text = transform(it.text))
-        is VisualMdBlock.Bullet -> it.copy(text = transform(it.text))
-        is VisualMdBlock.Numbered -> it.copy(text = transform(it.text))
-        is VisualMdBlock.Checklist -> it.copy(text = transform(it.text))
-        is VisualMdBlock.Quote -> it.copy(text = transform(it.text))
-        is VisualMdBlock.Collapse -> it.copy(text = transform(it.text))
-        is VisualMdBlock.Code -> VisualMdBlock.Paragraph(transform(it.text))
-        VisualMdBlock.Divider -> VisualMdBlock.Paragraph("")
-        is VisualMdBlock.Attachment -> VisualMdBlock.Paragraph(transform(it.target))
-        is VisualMdBlock.Table -> VisualMdBlock.Paragraph(transform(it.plainText()))
-      }
-    }
-  }
-}
-
-private sealed class VisualMdBlock {
-  data class Paragraph(val text: String) : VisualMdBlock()
-  data class Heading(val level: Int, val text: String) : VisualMdBlock()
-  data class Bullet(val text: String, val level: Int = 0) : VisualMdBlock()
-  data class Numbered(val number: Int, val text: String, val level: Int = 0) : VisualMdBlock()
-  data class Checklist(val done: Boolean, val text: String, val level: Int = 0) : VisualMdBlock()
-  data class Quote(val text: String) : VisualMdBlock()
-  data class Collapse(val text: String) : VisualMdBlock()
-  data class Code(val text: String) : VisualMdBlock()
-  data object Divider : VisualMdBlock()
-  data class Attachment(val kind: String, val target: String) : VisualMdBlock()
-  data class Table(val rows: List<List<String>>) : VisualMdBlock()
-
-  fun plainText(): String = when (this) {
-    is Paragraph -> cleanInline(text)
-    is Heading -> cleanInline(text)
-    is Bullet -> cleanInline(text)
-    is Numbered -> cleanInline(text)
-    is Checklist -> cleanInline(text)
-    is Quote -> cleanInline(text)
-    is Collapse -> cleanInline(text)
-    is Code -> text
-    Divider -> ""
-    is Attachment -> target
-    is Table -> rows.flatten().joinToString(" ").trim()
-  }
-
-  fun toMarkdown(): String = when (this) {
-    is Paragraph -> text
-    is Heading -> "${"#".repeat(level.coerceIn(1, 3))} $text"
-    is Bullet -> "${"  ".repeat(level)}- $text"
-    is Numbered -> "${"  ".repeat(level)}$number. $text"
-    is Checklist -> "${"  ".repeat(level)}- [${if (done) "x" else " "}] $text"
-    is Quote -> text.lineSequence().joinToString("\n") { "> $it" }
-    is Collapse -> "> [!collapse]\n" + text.lineSequence().joinToString("\n") { "> $it" }
-    is Code -> "```\n$text\n```"
-    Divider -> "---"
-    is Attachment -> when (kind) {
-      "image" -> "![Изображение]($target)"
-      "video" -> "[Видео]($target)"
-      "pdf" -> "[PDF]($target)"
-      else -> "[Файл]($target)"
-    }
-    is Table -> visualCellsToMarkdown(rows)
-  }
-
-  fun isListItem(): Boolean = this is Bullet || this is Numbered || this is Checklist
-  fun listLevel(): Int = when (this) {
-    is Bullet -> level
-    is Numbered -> level
-    is Checklist -> level
-    else -> 0
-  }
-  fun withLevel(nextLevel: Int): VisualMdBlock = when (this) {
-    is Bullet -> copy(level = nextLevel.coerceAtLeast(0))
-    is Numbered -> copy(level = nextLevel.coerceAtLeast(0))
-    is Checklist -> copy(level = nextLevel.coerceAtLeast(0))
-    else -> this
-  }
-  fun withText(value: String): VisualMdBlock = when (this) {
-    is Paragraph -> copy(text = value)
-    is Heading -> copy(text = value)
-    is Bullet -> copy(text = value)
-    is Numbered -> copy(text = value)
-    is Checklist -> copy(text = value)
-    is Quote -> copy(text = value)
-    is Collapse -> copy(text = value)
-    is Code -> copy(text = value)
-    Divider -> this
-    is Attachment -> this
-    is Table -> this
-  }
-  fun withEditedText(value: String): VisualMdBlock = when (this) {
-    is Paragraph -> copy(text = applyInlineStyle(text, value))
-    is Heading -> copy(text = applyInlineStyle(text, value))
-    is Bullet -> copy(text = applyInlineStyle(text, value))
-    is Numbered -> copy(text = applyInlineStyle(text, value))
-    is Checklist -> copy(text = applyInlineStyle(text, value))
-    is Quote -> copy(text = applyInlineStyle(text, value))
-    is Collapse -> copy(text = applyInlineStyle(text, value))
-    is Code -> copy(text = value)
-    Divider -> this
-    is Attachment -> this
-    is Table -> this
-  }
-  fun continuation(): VisualMdBlock = when (this) {
-    is Bullet -> Bullet("", level)
-    is Numbered -> Numbered(number + 1, "", level)
-    is Checklist -> Checklist(false, "", level)
-    else -> Paragraph("")
-  }
-}
-
-private fun normalizeListNumbers(blocks: List<VisualMdBlock>): MutableList<VisualMdBlock> {
-  val counters = mutableMapOf<Int, Int>()
-  var previousWasNumbered = false
-  return blocks.map { block ->
-    when (block) {
-      is VisualMdBlock.Numbered -> {
-        if (!previousWasNumbered) counters.clear()
-        val next = (counters[block.level] ?: 0) + 1
-        counters[block.level] = next
-        counters.keys.filter { it > block.level }.toList().forEach(counters::remove)
-        previousWasNumbered = true
-        block.copy(number = next)
-      }
-      is VisualMdBlock.Bullet, is VisualMdBlock.Checklist -> {
-        previousWasNumbered = false
-        counters.clear()
-        block
-      }
-      else -> {
-        previousWasNumbered = false
-        counters.clear()
-        block
-      }
-    }
-  }.toMutableList()
-}
-
-@Composable
-private fun VisualMarkdownEditor(
-  controller: VisualEditorController,
-  title: String,
-  onTitleChange: (String) -> Unit,
-  autoFocus: Boolean,
-  modifier: Modifier = Modifier
-) {
-  val blocks = parseVisualMarkdown(controller.markdown).ifEmpty { listOf(VisualMdBlock.Paragraph("")) }
-  val focusRequester = remember { FocusRequester() }
-  val keyboard = LocalSoftwareKeyboardController.current
-  LaunchedEffect(autoFocus) {
-    if (autoFocus) {
-      delay(250)
-      focusRequester.requestFocus()
-      keyboard?.show()
-    }
-  }
-  Column(
-    modifier
-      .imePadding()
-      .verticalScroll(rememberScrollState())
-      .padding(start = 24.dp, end = 24.dp, top = 126.dp, bottom = 280.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp)
-  ) {
-    DocumentTitleField(title = title, onTitleChange = onTitleChange)
-    Spacer(Modifier.height(2.dp))
-    blocks.forEachIndexed { index, block ->
-      VisualBlock(
-        block = block,
-        index = index,
-        controller = controller,
-        focusRequester = if (index == 0) focusRequester else null,
-        focusToken = if (controller.focusRequestIndex == index) controller.focusRequestToken else null
-      )
-    }
-  }
-}
-
-@Composable
-private fun DocumentTitleField(title: String, onTitleChange: (String) -> Unit) {
-  val fieldModifier = rememberBringIntoViewModifier(
-    Modifier.fillMaxWidth().requiredHeightIn(min = 58.dp)
-  )
-  Column(Modifier.fillMaxWidth()) {
-    BasicTextField(
-      value = title,
-      onValueChange = onTitleChange,
-      singleLine = false,
-      textStyle = androidx.compose.ui.text.TextStyle(color = LurgText, fontSize = 34.sp, fontWeight = FontWeight.Bold),
-      cursorBrush = SolidColor(LurgText),
-      modifier = fieldModifier,
-      decorationBox = { inner ->
-        if (title.isBlank()) Text("Название", color = LurgMuted.copy(alpha = 0.55f), fontSize = 34.sp, fontWeight = FontWeight.Bold)
-        inner()
-      }
-    )
-    Spacer(Modifier.height(12.dp))
-    Box(Modifier.fillMaxWidth().height(1.dp).background(LurgMuted.copy(alpha = 0.22f)))
-  }
-}
-
-@Composable
-private fun InsertLine(index: Int, controller: VisualEditorController) {
-  var value by remember(controller.markdown, index) { mutableStateOf("") }
-  val fieldModifier = rememberBringIntoViewModifier(
-    Modifier.fillMaxWidth().height(32.dp)
-  )
-  BasicTextField(
-    value = value,
-    onValueChange = {
-      value = it
-      if (it.isNotBlank()) {
-        controller.insertBlock(index, VisualMdBlock.Paragraph(it))
-        value = ""
-      }
-    },
-    singleLine = true,
-    textStyle = androidx.compose.ui.text.TextStyle(color = LurgText, fontSize = 18.sp),
-    cursorBrush = SolidColor(LurgText),
-    modifier = fieldModifier,
-    decorationBox = { inner ->
-      if (value.isBlank()) Text("", color = LurgMuted, fontSize = 18.sp)
-      inner()
-    }
-  )
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun rememberBringIntoViewModifier(base: Modifier): Modifier {
-  val requester = remember { BringIntoViewRequester() }
-  val scope = rememberCoroutineScope()
-  return base
-    .bringIntoViewRequester(requester)
-    .onFocusEvent { state ->
-      if (state.isFocused) {
-        scope.launch {
-          delay(90)
-          requester.bringIntoView()
-        }
-      }
-    }
-}
-
-@Composable
-private fun VisualBlock(
-  block: VisualMdBlock,
-  index: Int,
-  controller: VisualEditorController,
-  focusRequester: FocusRequester?,
-  focusToken: Int?
-) {
-  when (block) {
-    is VisualMdBlock.Paragraph -> VisualTextBlock(block.text, 19, FontWeight.Normal, "Текст", focusRequester = focusRequester, focusToken = focusToken, onSubmit = { controller.editBlock(index, it) }) {
-      controller.replaceBlock(index, VisualMdBlock.Paragraph(it))
-    }
-    is VisualMdBlock.Heading -> VisualTextBlock(block.text, when (block.level) { 1 -> 34; 2 -> 28; else -> 23 }, FontWeight.Bold, "Заголовок", focusToken = focusToken, onSubmit = { controller.editBlock(index, it) }) {
-      controller.replaceBlock(index, block.copy(text = it))
-    }
-    is VisualMdBlock.Bullet -> Row(Modifier.padding(start = (block.level * 18).dp), verticalAlignment = Alignment.Top) {
-      Text("•", color = LurgBlue, fontSize = 24.sp, modifier = Modifier.width(28.dp).padding(top = 2.dp))
-      VisualTextBlock(block.text, 19, FontWeight.Normal, "Пункт", Modifier.weight(1f), focusToken = focusToken, onSubmit = { controller.editBlock(index, it) }, onEmptyBackspace = { controller.backspaceOnEmptyListItem(index) }) {
-        controller.replaceBlock(index, block.copy(text = it))
-      }
-    }
-    is VisualMdBlock.Numbered -> Row(Modifier.padding(start = (block.level * 18).dp), verticalAlignment = Alignment.Top) {
-      Text("${block.number}.", color = LurgMuted, fontSize = 19.sp, modifier = Modifier.width(34.dp).padding(top = 4.dp))
-      VisualTextBlock(block.text, 19, FontWeight.Normal, "Пункт", Modifier.weight(1f), focusToken = focusToken, onSubmit = { controller.editBlock(index, it) }, onEmptyBackspace = { controller.backspaceOnEmptyListItem(index) }) {
-        controller.replaceBlock(index, block.copy(text = it))
-      }
-    }
-    is VisualMdBlock.Checklist -> Row(Modifier.padding(start = (block.level * 18).dp), verticalAlignment = Alignment.Top) {
-      Text(if (block.done) "☑" else "☐", color = if (block.done) LurgBlue else LurgMuted, fontSize = 24.sp, modifier = Modifier.width(36.dp).clickable {
-        controller.replaceBlock(index, block.copy(done = !block.done))
-      })
-      VisualTextBlock(block.text, 19, FontWeight.Normal, "Задача", Modifier.weight(1f), focusToken = focusToken, onSubmit = { controller.editBlock(index, it) }, onEmptyBackspace = { controller.backspaceOnEmptyListItem(index) }) {
-        controller.replaceBlock(index, block.copy(text = it))
-      }
-    }
-    is VisualMdBlock.Quote -> Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(LurgGlass).padding(12.dp)) {
-      Box(Modifier.width(3.dp).height(42.dp).clip(RoundedCornerShape(2.dp)).background(LurgBlue))
-      VisualTextBlock(block.text, 18, FontWeight.Normal, "Цитата", Modifier.weight(1f).padding(start = 12.dp)) {
-        controller.replaceBlock(index, block.copy(text = it))
-      }
-    }
-    is VisualMdBlock.Collapse -> {
-      var expanded by remember(index, block.text) { mutableStateOf(true) }
-      Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LurgGlass).padding(12.dp)) {
-        Row(
-          Modifier.fillMaxWidth().clickable { expanded = !expanded },
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Text(if (expanded) "⌄" else "›", color = LurgBlue, fontSize = 22.sp, modifier = Modifier.width(30.dp))
-          Text("Сворачиваемый блок", color = LurgMuted, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-        }
-        AnimatedVisibility(visible = expanded) {
-          VisualTextBlock(block.text, 18, FontWeight.Normal, "Текст", Modifier.fillMaxWidth().padding(top = 8.dp)) {
-            controller.replaceBlock(index, block.copy(text = it))
-          }
-        }
-      }
-    }
-    is VisualMdBlock.Code -> {
-      val fieldModifier = rememberBringIntoViewModifier(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LurgGlass).padding(14.dp)
-      )
-      BasicTextField(
-        value = block.text,
-        onValueChange = { controller.replaceBlock(index, block.copy(text = it)) },
-        textStyle = androidx.compose.ui.text.TextStyle(color = LurgText, fontSize = 16.sp, fontWeight = FontWeight.Normal),
-        cursorBrush = SolidColor(LurgText),
-        modifier = fieldModifier
-      )
-    }
-    VisualMdBlock.Divider -> Box(
-      Modifier.fillMaxWidth().height(1.dp).padding(vertical = 13.dp).background(LurgMuted.copy(alpha = 0.34f))
-    )
-    is VisualMdBlock.Attachment -> AttachmentPreview(
-      when (block.kind) {
-        "image" -> "Изображение"
-        "video" -> "Видео"
-        "pdf" -> "PDF"
-        else -> "Файл"
-      },
-      block.target
-    )
-    is VisualMdBlock.Table -> VisualTableEditor(block, index, controller)
-  }
-}
-
-@Composable
-private fun VisualTextBlock(
-  value: String,
-  fontSize: Int,
-  weight: FontWeight,
-  placeholder: String,
-  modifier: Modifier = Modifier.fillMaxWidth(),
-  focusRequester: FocusRequester? = null,
-  focusToken: Int? = null,
-  onSubmit: ((String) -> Unit)? = null,
-  onEmptyBackspace: (() -> Unit)? = null,
-  onChange: (String) -> Unit
-) {
-  val ownedFocusRequester = remember { FocusRequester() }
-  val actualFocusRequester = focusRequester ?: ownedFocusRequester
-  val fieldModifier = modifier.focusRequester(actualFocusRequester)
-  val inlineStyle = remember(value, weight) { inlineStyleFor(value, weight) }
-  val bringModifier = rememberBringIntoViewModifier(fieldModifier.requiredHeightIn(min = 32.dp))
-    .onPreviewKeyEvent { event ->
-      if (event.type == KeyEventType.KeyDown && event.key == Key.Backspace && inlineStyle.text.isEmpty() && onEmptyBackspace != null) {
-        onEmptyBackspace()
-        true
-      } else false
-    }
-  val keyboard = LocalSoftwareKeyboardController.current
-  LaunchedEffect(focusToken) {
-    if (focusToken != null) {
-      delay(32)
-      actualFocusRequester.requestFocus()
-      keyboard?.show()
-    }
-  }
-  BasicTextField(
-    value = inlineStyle.text,
-    onValueChange = { next ->
-      if (next.contains('\n') && onSubmit != null) onSubmit(next)
-      else onChange(applyInlineStyle(value, next))
-    },
-    textStyle = androidx.compose.ui.text.TextStyle(
-      color = LurgText,
-      fontSize = fontSize.sp,
-      fontWeight = inlineStyle.weight,
-      fontStyle = inlineStyle.fontStyle,
-      textDecoration = inlineStyle.textDecoration
-    ),
-    cursorBrush = SolidColor(LurgText),
-    singleLine = false,
-    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-    modifier = bringModifier,
-    decorationBox = { inner ->
-      if (value.isBlank()) Text(placeholder, color = LurgMuted.copy(alpha = 0.55f), fontSize = fontSize.sp, fontWeight = weight)
-      inner()
-    }
-  )
-}
-
-@Composable
-private fun VisualTableEditor(block: VisualMdBlock.Table, index: Int, controller: VisualEditorController) {
-  Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).clip(RoundedCornerShape(14.dp))) {
-    block.rows.forEachIndexed { rowIndex, row ->
-      Row {
-        row.forEachIndexed { colIndex, cell ->
-          BasicTextField(
-            value = cleanInline(cell),
-            onValueChange = { next ->
-              val rows = block.rows.mapIndexed { r, source ->
-                if (r != rowIndex) source else source.mapIndexed { c, old -> if (c == colIndex) next else old }
-              }
-              controller.replaceBlock(index, block.copy(rows = rows))
-            },
-            textStyle = androidx.compose.ui.text.TextStyle(color = LurgText, fontSize = 15.sp, fontWeight = if (rowIndex == 0) FontWeight.Bold else FontWeight.Normal),
-            cursorBrush = SolidColor(LurgText),
-            modifier = rememberBringIntoViewModifier(
-              Modifier.width(142.dp).height(48.dp)
-                .background(if (rowIndex == 0) LurgBlue.copy(alpha = 0.20f) else LurgPanel)
-                .padding(horizontal = 10.dp, vertical = 9.dp)
-            )
-          )
-        }
-      }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-      PanelAction("+ строка", Modifier.width(110.dp)) {
-        val columns = block.rows.firstOrNull()?.size?.coerceAtLeast(2) ?: 2
-        controller.replaceBlock(index, block.copy(rows = block.rows + listOf(List(columns) { "" })))
-      }
-      PanelAction("+ колонка", Modifier.width(120.dp)) {
-        controller.replaceBlock(index, block.copy(rows = block.rows.mapIndexed { r, row -> row + if (r == 0) "Колонка ${row.size + 1}" else "" }))
-      }
-    }
-  }
-}
-
-private fun parseVisualMarkdown(markdown: String): List<VisualMdBlock> {
-  val lines = markdown.lines()
-  val blocks = mutableListOf<VisualMdBlock>()
-  var index = 0
-  while (index < lines.size) {
-    val line = lines[index]
-    val trimmed = line.trim()
-    // Syntax checks use a trimmed copy; block content keeps the user's spaces.
-    val content = line.trimStart()
-    val listLevel = ((line.length - line.trimStart().length) / 2).coerceAtLeast(0)
-    when {
-      trimmed.isBlank() -> index += 1
-      isTableStart(lines, index) -> {
-        val tableLines = mutableListOf<String>()
-        while (index < lines.size && lines[index].trim().startsWith("|")) {
-          tableLines += lines[index]
-          index += 1
-        }
-        blocks += VisualMdBlock.Table(parseTableRows(tableLines))
-      }
-      trimmed.startsWith("```") -> {
-        val code = mutableListOf<String>()
-        index += 1
-        while (index < lines.size && !lines[index].trim().startsWith("```")) {
-          code += lines[index]
-          index += 1
-        }
-        if (index < lines.size) index += 1
-        blocks += VisualMdBlock.Code(code.joinToString("\n"))
-      }
-      Regex("^#{1,6}\\s+.+").matches(trimmed) -> {
-        val markers = trimmed.takeWhile { it == '#' }.length
-        blocks += VisualMdBlock.Heading(markers.coerceIn(1, 3), content.drop(markers).trimStart())
-        index += 1
-      }
-      trimmed.startsWith("- [x] ", ignoreCase = true) -> {
-        blocks += VisualMdBlock.Checklist(true, content.drop(6), listLevel)
-        index += 1
-      }
-      trimmed.startsWith("[x] ", ignoreCase = true) -> {
-        blocks += VisualMdBlock.Checklist(true, content.drop(4).trimStart(), listLevel)
-        index += 1
-      }
-      trimmed.startsWith("- [ ] ") -> {
-        blocks += VisualMdBlock.Checklist(false, content.drop(6), listLevel)
-        index += 1
-      }
-      trimmed.startsWith("[ ] ") || trimmed.startsWith("[]") -> {
-        blocks += VisualMdBlock.Checklist(false, content.removePrefix("[ ]").removePrefix("[]").trimStart(), listLevel)
-        index += 1
-      }
-      trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("+ ") -> {
-        blocks += VisualMdBlock.Bullet(content.drop(2), listLevel)
-        index += 1
-      }
-      Regex("^\\d+\\.\\s*.*").matches(trimmed) -> {
-        val number = content.substringBefore(".").toIntOrNull() ?: 1
-        blocks += VisualMdBlock.Numbered(number, content.substringAfter(".").trimStart(), listLevel)
-        index += 1
-      }
-      trimmed.matches(Regex("^(-{3,}|\\*{3,}|_{3,})\\s*")) -> {
-        blocks += VisualMdBlock.Divider
-        index += 1
-      }
-      trimmed.equals("> [!collapse]", ignoreCase = true) -> {
-        val collapseLines = mutableListOf<String>()
-        index += 1
-        while (index < lines.size && lines[index].trim().startsWith(">")) {
-          collapseLines += lines[index].trim().removePrefix(">").trimStart()
-          index += 1
-        }
-        blocks += VisualMdBlock.Collapse(collapseLines.joinToString("\n").trim())
-      }
-      trimmed.startsWith(">") -> {
-        val quoteLines = mutableListOf<String>()
-        while (index < lines.size && lines[index].trim().startsWith(">")) {
-          quoteLines += lines[index].trim().removePrefix(">").removePrefix(" ")
-          index += 1
-        }
-        blocks += VisualMdBlock.Quote(quoteLines.joinToString("\n"))
-      }
-      trimmed.startsWith("![") -> {
-        blocks += VisualMdBlock.Attachment("image", extractLinkTarget(trimmed))
-        index += 1
-      }
-      trimmed.startsWith("[Видео]") -> {
-        blocks += VisualMdBlock.Attachment("video", extractLinkTarget(trimmed))
-        index += 1
-      }
-      trimmed.startsWith("[PDF]") -> {
-        blocks += VisualMdBlock.Attachment("pdf", extractLinkTarget(trimmed))
-        index += 1
-      }
-      else -> {
-        blocks += VisualMdBlock.Paragraph(content)
-        index += 1
-      }
-    }
-  }
-  return blocks
-}
-
-private fun parseTableRows(tableLines: List<String>): List<List<String>> {
-  val rows = tableLines
-    .filterNot { it.trim().matches(Regex("^\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)+\\|?$")) }
-    .map { line -> splitMarkdownTableRow(line).map { it.trim() } }
-    .filter { it.isNotEmpty() }
-  val columns = rows.maxOfOrNull { it.size }?.coerceAtLeast(2) ?: 2
-  return rows.map { it + List(columns - it.size) { "" } }.ifEmpty {
-    listOf(List(columns) { col -> "Колонка ${col + 1}" }, List(columns) { "" })
-  }
-}
-
-/** Splits only unescaped cell separators, so URLs and pasted text cannot corrupt a table. */
-private fun splitMarkdownTableRow(line: String): List<String> {
-  val source = line.trim().trim('|')
-  val cells = mutableListOf<String>()
-  val cell = StringBuilder()
-  var escaped = false
-  source.forEach { char ->
-    when {
-      escaped -> {
-        cell.append(char)
-        escaped = false
-      }
-      char == '\\' -> escaped = true
-      char == '|' -> {
-        cells += cell.toString()
-        cell.clear()
-      }
-      else -> cell.append(char)
-    }
-  }
-  if (escaped) cell.append('\\')
-  cells += cell.toString()
-  return cells
-}
-
-private fun visualCellsToMarkdown(cells: List<List<String>>): String {
-  val normalized = cells.ifEmpty { listOf(listOf("Колонка 1", "Колонка 2"), listOf("", "")) }
-  val columns = normalized.maxOf { it.size }.coerceAtLeast(2)
-  val padded = normalized.map { row -> row + List(columns - row.size) { "" } }
-  val header = padded.first().mapIndexed { index, value -> value.ifBlank { "Колонка ${index + 1}" } }
-  val body = padded.drop(1).ifEmpty { listOf(List(columns) { "" }) }
-  return buildString {
-    append("|")
-    append(header.joinToString("|") { " ${it.replace("|", "\\|")} " })
-    append("|\n|")
-    append(List(columns) { " --- " }.joinToString("|"))
-    append("|\n")
-    body.forEach { row ->
-      append("|")
-      append(row.joinToString("|") { " ${it.replace("|", "\\|")} " })
-      append("|\n")
-    }
-  }.trimEnd()
 }
 
 private fun extractMarkdownTitle(markdown: String): String {
@@ -3195,99 +2456,6 @@ private fun composeNoteMarkdown(title: String, body: String): String {
 }
 
 @Composable
-private fun BottomToolbar(active: String?, onPanel: (String) -> Unit, onSend: () -> Unit, modifier: Modifier = Modifier) {
-  Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-    IslandButton("☺", modifier = Modifier.size(50.dp)) { onPanel("emoji") }
-    IslandButton("✦AI", modifier = Modifier.width(60.dp).height(50.dp)) { onPanel("ai") }
-    Row(
-      Modifier.width(176.dp).height(50.dp).clip(RoundedCornerShape(25.dp)).background(LurgGlass).padding(horizontal = 4.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.Center
-    ) {
-      ToolbarIcon("Aa", active == "type", Modifier.weight(1f)) { onPanel("type") }
-      ToolbarIcon("☷", active == "list", Modifier.weight(1f)) { onPanel("list") }
-      ToolbarIcon("▦", active == "table", Modifier.weight(1f)) { onPanel("table") }
-      ToolbarIcon("Σ", active == "formula", Modifier.weight(1f)) { onPanel("formula") }
-    }
-    IslandButton("⌇", modifier = Modifier.size(50.dp)) { onPanel("attach") }
-    IslandButton("➤", modifier = Modifier.size(55.dp), fill = LurgBlue) { onSend() }
-  }
-}
-
-@Composable
-private fun FormatPanel(
-  panel: String,
-  editor: VisualEditorController,
-  note: NoteEntity,
-  aiBusy: Boolean,
-  aiError: String?,
-  onAi: (String, String) -> Unit,
-  onPickImage: () -> Unit,
-  onPickVideo: () -> Unit,
-  onPickPdf: () -> Unit,
-  graphCandidates: List<NotesGraphCandidate>?,
-  graphBusy: Boolean,
-  graphError: String?,
-  graphAddedCount: Int,
-  onGraphAnalyze: () -> Unit,
-  onGraphConfirm: (List<NotesGraphCandidate>) -> Unit,
-  onGraphDismiss: () -> Unit,
-  close: () -> Unit
-) {
-  if (panel == "table") {
-    TableEditorPanel(editor, close)
-    return
-  }
-  if (panel == "ai") {
-    AiActionPanel(aiBusy, aiError, onAi)
-    return
-  }
-  if (panel == "graph") {
-    GraphFactsPanel(graphCandidates, graphBusy, graphError, graphAddedCount, onGraphAnalyze, onGraphConfirm, onGraphDismiss)
-    return
-  }
-  val rows: List<Pair<String, () -> Unit>> = when (panel) {
-    "type" -> listOf(
-      "✓  Обычный текст" to { editor.paragraph(); close() },
-      "H1  Заголовок H1" to { editor.heading(1); close() },
-      "H2  Заголовок H2" to { editor.heading(2); close() },
-      "H3  Заголовок H3" to { editor.heading(3); close() },
-      "B  Жирный" to { editor.bold(); close() },
-      "I  Курсив" to { editor.italic(); close() },
-      "S  Зачёркнутый" to { editor.strike(); close() }
-    )
-    "list" -> listOf(
-      "✓  Без списка" to { editor.paragraph(); close() },
-      "•  Список с маркерами" to { editor.bullet(); close() },
-      "1  Список с номерами" to { editor.numbered(); close() },
-      "☑  Чек-лист" to { editor.checklist(); close() },
-      "⌄  Сворачиваемый блок" to { editor.collapse(); close() },
-      "—  Разделитель" to { editor.divider(); close() }
-    )
-    "formula" -> listOf(
-      "Σ  Формула LaTeX" to { editor.insertLatex(); close() },
-      "`  Inline code" to { editor.inlineCode(); close() },
-      "{ }  Блок кода" to { editor.codeBlock(); close() }
-    )
-    "emoji" -> listOf("😀" to { editor.insertEmoji("😀"); close() }, "😂" to { editor.insertEmoji("😂"); close() }, "❤️" to { editor.insertEmoji("❤️"); close() }, "✅" to { editor.insertEmoji("✅"); close() })
-    else -> listOf(
-      "□  Фото" to onPickImage,
-      "▶  Видео" to onPickVideo,
-      "PDF  PDF" to onPickPdf,
-      "⌁  Файл" to onPickPdf
-    )
-  }
-  Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(LurgPanelStrong).padding(vertical = 8.dp)) {
-    if (aiError != null) {
-      Text(aiError, color = LurgBlue, fontSize = 15.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp))
-    }
-    rows.forEach { (label, action) ->
-      Text(label, color = LurgText, fontSize = 19.sp, modifier = Modifier.fillMaxWidth().clickable(onClick = action).padding(horizontal = 22.dp, vertical = 13.dp))
-    }
-  }
-}
-
-@Composable
 private fun GraphFactsPanel(
   candidates: List<NotesGraphCandidate>?,
   busy: Boolean,
@@ -3402,49 +2570,6 @@ private fun AiActionPanel(
 }
 
 @Composable
-private fun TableEditorPanel(editor: VisualEditorController, close: () -> Unit) {
-  var cells by remember { mutableStateOf(List(3) { row -> List(3) { col -> if (row == 0) "Колонка ${col + 1}" else "" } }) }
-  Column(
-    Modifier.fillMaxWidth()
-      .clip(RoundedCornerShape(22.dp))
-      .background(LurgPanelStrong)
-      .padding(14.dp)
-  ) {
-    Text("Таблица", color = LurgText, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp))
-    Column(Modifier.requiredHeightIn(max = 230.dp).horizontalScroll(rememberScrollState())) {
-      cells.forEachIndexed { rowIndex, row ->
-        Row {
-          row.forEachIndexed { colIndex, value ->
-            BasicTextField(
-              value = value,
-              onValueChange = { next ->
-                cells = cells.mapIndexed { r, sourceRow ->
-                  if (r != rowIndex) sourceRow else sourceRow.mapIndexed { c, source -> if (c == colIndex) next else source }
-                }
-              },
-              textStyle = androidx.compose.ui.text.TextStyle(color = LurgText, fontSize = 16.sp),
-              cursorBrush = SolidColor(LurgText),
-              modifier = Modifier.width(118.dp).height(46.dp).padding(2.dp).clip(RoundedCornerShape(10.dp)).background(LurgGlass).padding(10.dp)
-            )
-          }
-        }
-      }
-    }
-    Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      PanelAction("+ строка", Modifier.weight(1f)) { cells = cells + listOf(List(cells.firstOrNull()?.size ?: 2) { "" }) }
-      PanelAction("+ колонка", Modifier.weight(1f)) { cells = cells.mapIndexed { index, row -> row + if (index == 0) "Колонка ${row.size + 1}" else "" } }
-    }
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      PanelAction("Отмена", Modifier.weight(1f)) { close() }
-      PanelAction("Вставить", Modifier.weight(1f), fill = LurgBlue) {
-        editor.insertMarkdown(cellsToMarkdown(cells))
-        close()
-      }
-    }
-  }
-}
-
-@Composable
 private fun AiPreviewPanel(preview: AiPreview, onApply: () -> Unit, onCancel: () -> Unit) {
   Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(LurgPanelStrong).padding(16.dp)) {
     Text("AI Preview", color = LurgText, fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -3459,254 +2584,6 @@ private fun AiPreviewPanel(preview: AiPreview, onApply: () -> Unit, onCancel: ()
 @Composable
 private fun MarkdownPreviewCard(markdown: String, modifier: Modifier = Modifier) {
   MarkdownDocumentPreview(markdown, modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(LurgGlass).verticalScroll(rememberScrollState()).padding(14.dp))
-}
-
-@Composable
-private fun MarkdownLine(line: String) {
-  val trimmed = line.trim()
-  when {
-    trimmed.isBlank() -> Spacer(Modifier.height(4.dp))
-    trimmed.startsWith("# ") -> Text(cleanInline(trimmed.removePrefix("# ")), color = LurgText, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-    trimmed.startsWith("## ") -> Text(cleanInline(trimmed.removePrefix("## ")), color = LurgText, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-    trimmed.startsWith("### ") -> Text(cleanInline(trimmed.removePrefix("### ")), color = LurgText, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-    trimmed.startsWith("> ") -> Row(Modifier.fillMaxWidth()) {
-      Box(Modifier.width(3.dp).height(34.dp).clip(RoundedCornerShape(2.dp)).background(LurgBlue))
-      Text(cleanInline(trimmed.removePrefix("> ")), color = LurgText, fontSize = 16.sp, modifier = Modifier.padding(start = 10.dp))
-    }
-    trimmed.startsWith("- [x] ", ignoreCase = true) -> Text("☑ ${cleanInline(trimmed.drop(6))}", color = LurgText, fontSize = 16.sp)
-    trimmed.startsWith("[x] ", ignoreCase = true) -> Text("☑ ${cleanInline(trimmed.drop(4))}", color = LurgText, fontSize = 16.sp)
-    trimmed.startsWith("- [ ] ") -> Text("☐ ${cleanInline(trimmed.drop(6))}", color = LurgText, fontSize = 16.sp)
-    trimmed.startsWith("[ ] ") || trimmed.startsWith("[]") -> Text("☐ ${cleanInline(trimmed.removePrefix("[ ]").removePrefix("[]").trimStart())}", color = LurgText, fontSize = 16.sp)
-    trimmed.startsWith("- ") || trimmed.startsWith("* ") -> Text("• ${cleanInline(trimmed.drop(2))}", color = LurgText, fontSize = 16.sp)
-    Regex("^\\d+\\.\\s+.+").matches(trimmed) -> Text(cleanInline(trimmed), color = LurgText, fontSize = 16.sp)
-    trimmed.startsWith("![") -> AttachmentPreview("Изображение", extractLinkTarget(trimmed))
-    trimmed.startsWith("[Видео]") -> AttachmentPreview("Видео", extractLinkTarget(trimmed))
-    trimmed.startsWith("[PDF]") -> AttachmentPreview("PDF", extractLinkTarget(trimmed))
-    trimmed == "---" || trimmed == "***" -> Box(Modifier.fillMaxWidth().height(1.dp).background(LurgMuted.copy(alpha = 0.35f)))
-    else -> Text(cleanInline(trimmed), color = LurgText, fontSize = 16.sp)
-  }
-}
-
-@Composable
-private fun MarkdownTable(tableLines: List<String>) {
-  val rows = tableLines
-    .filterNot { it.trim().matches(Regex("^\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)+\\|?$")) }
-    .map { line ->
-      line.trim().trim('|').split("|").map { cleanInline(it.trim()) }
-    }
-    .filter { it.isNotEmpty() }
-  if (rows.isEmpty()) return
-  Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).clip(RoundedCornerShape(12.dp))) {
-    rows.forEachIndexed { rowIndex, row ->
-      Row {
-        row.forEach { cell ->
-          Box(
-            Modifier.width(138.dp)
-              .background(if (rowIndex == 0) LurgBlue.copy(alpha = 0.22f) else LurgPanel)
-              .padding(horizontal = 10.dp, vertical = 9.dp)
-          ) {
-            Text(cell.ifBlank { " " }, color = LurgText, fontSize = 14.sp, fontWeight = if (rowIndex == 0) FontWeight.Bold else FontWeight.Normal)
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun AttachmentPreview(kind: String, uri: String) {
-  val isMedia = kind == "Изображение" || kind == "Видео"
-  if (isMedia && uri.isNotBlank()) {
-    MediaAttachmentPreview(kind, uri)
-  } else {
-    Row(
-      Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LurgPanel).padding(12.dp),
-      verticalAlignment = Alignment.CenterVertically
-    ) {
-      Text(if (kind == "PDF") "PDF" else "FILE", color = LurgBlue, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(48.dp))
-      Column(Modifier.weight(1f)) {
-        Text(kind, color = LurgText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-        Text(uri.ifBlank { "Локальное вложение" }, color = LurgMuted, fontSize = 12.sp, maxLines = 1)
-      }
-    }
-  }
-}
-
-@Composable
-private fun MediaAttachmentPreview(kind: String, uri: String) {
-  val context = LocalContext.current
-  val request = remember(uri, kind) {
-    ImageRequest.Builder(context)
-      .data(uri)
-      .crossfade(true)
-      .apply {
-        if (kind == "Видео") {
-          decoderFactory(VideoFrameDecoder.Factory())
-        }
-      }
-      .build()
-  }
-  LaunchedEffect(uri, kind) {
-    context.imageLoader.enqueue(request)
-  }
-  Box(
-    Modifier.fillMaxWidth()
-      .height(210.dp)
-      .clip(RoundedCornerShape(16.dp))
-      .background(LurgPanel)
-  ) {
-    AsyncImage(
-      model = request,
-      contentDescription = kind,
-      contentScale = ContentScale.Crop,
-      modifier = Modifier.fillMaxSize()
-    )
-    Box(
-      Modifier.align(Alignment.BottomStart)
-        .fillMaxWidth()
-        .background(Color(0x99050509))
-        .padding(horizontal = 13.dp, vertical = 10.dp)
-    ) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(if (kind == "Видео") "▶" else "IMG", color = LurgText, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(42.dp))
-        Column(Modifier.weight(1f)) {
-          Text(kind, color = LurgText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-          Text(uri, color = LurgMuted, fontSize = 11.sp, maxLines = 1)
-        }
-      }
-    }
-  }
-}
-
-private fun isTableStart(lines: List<String>, index: Int): Boolean {
-  if (index + 1 >= lines.size) return false
-  return lines[index].trim().startsWith("|") && lines[index + 1].contains("---")
-}
-
-private fun extractLinkTarget(line: String): String {
-  return Regex("\\((.+?)\\)").find(line)?.groups?.get(1)?.value.orEmpty()
-}
-
-private data class InlineVisualStyle(
-  val text: String,
-  val weight: FontWeight,
-  val fontStyle: FontStyle,
-  val textDecoration: TextDecoration
-)
-
-private data class InlineMarks(
-  val text: String,
-  val bold: Boolean = false,
-  val italic: Boolean = false,
-  val strike: Boolean = false,
-  val code: Boolean = false
-)
-
-private fun inlineStyleFor(value: String, fallbackWeight: FontWeight): InlineVisualStyle {
-  val marks = parseInlineMarks(value)
-  return InlineVisualStyle(
-    text = marks.text,
-    weight = if (marks.bold) FontWeight.Bold else fallbackWeight,
-    fontStyle = if (marks.italic) FontStyle.Italic else FontStyle.Normal,
-    textDecoration = if (marks.strike) TextDecoration.LineThrough else TextDecoration.None
-  )
-}
-
-private fun applyInlineStyle(original: String, nextPlain: String): String {
-  val marks = parseInlineMarks(original)
-  return renderInlineMarks(marks.copy(text = nextPlain))
-}
-
-private fun toggleInlineMark(original: String, mark: String): String {
-  val marks = parseInlineMarks(original)
-  val next = when (mark) {
-    "bold" -> marks.copy(bold = !marks.bold, code = false)
-    "italic" -> marks.copy(italic = !marks.italic, code = false)
-    "strike" -> marks.copy(strike = !marks.strike)
-    "code" -> marks.copy(code = !marks.code, bold = false, italic = false, strike = false)
-    else -> marks
-  }
-  return renderInlineMarks(next)
-}
-
-private fun parseInlineMarks(value: String): InlineMarks {
-  // Do not trim editor input: a trailing space is a valid in-progress edit.
-  // Formatting markers belong to the text core, while whitespace must survive round trips.
-  val leadingWhitespace = value.takeWhile { it.isWhitespace() }
-  val trailingWhitespace = value.drop(leadingWhitespace.length).takeLastWhile { it.isWhitespace() }
-  var text = value.trim()
-  var bold = false
-  var italic = false
-  var strike = false
-  var code = false
-  var changed: Boolean
-  do {
-    changed = false
-    when {
-      isWrapped(text, "~~", "~~") -> {
-        strike = true
-        text = text.removeSurrounding("~~")
-        changed = true
-      }
-      isWrapped(text, "`", "`") -> {
-        code = true
-        text = text.removeSurrounding("`")
-        changed = true
-      }
-      isWrapped(text, "***", "***") -> {
-        bold = true
-        italic = true
-        text = text.removeSurrounding("***")
-        changed = true
-      }
-      isWrapped(text, "___", "___") -> {
-        bold = true
-        italic = true
-        text = text.removeSurrounding("___")
-        changed = true
-      }
-      isWrapped(text, "**", "**") -> {
-        bold = true
-        text = text.removeSurrounding("**")
-        changed = true
-      }
-      isWrapped(text, "__", "__") -> {
-        bold = true
-        text = text.removeSurrounding("__")
-        changed = true
-      }
-      isWrapped(text, "*", "*") -> {
-        italic = true
-        text = text.removeSurrounding("*")
-        changed = true
-      }
-      isWrapped(text, "_", "_") -> {
-        italic = true
-        text = text.removeSurrounding("_")
-        changed = true
-      }
-    }
-  } while (changed)
-  return InlineMarks(text = leadingWhitespace + cleanInline(text) + trailingWhitespace, bold = bold, italic = italic, strike = strike, code = code)
-}
-
-private fun renderInlineMarks(marks: InlineMarks): String {
-  var result = marks.text
-  if (marks.code) return "`$result`"
-  result = when {
-    marks.bold && marks.italic -> "***$result***"
-    marks.bold -> "**$result**"
-    marks.italic -> "*$result*"
-    else -> result
-  }
-  if (marks.strike) result = "~~$result~~"
-  return result
-}
-
-private fun isWrapped(value: String, prefix: String, suffix: String): Boolean {
-  return value.length >= prefix.length + suffix.length &&
-    value.startsWith(prefix) &&
-    value.endsWith(suffix)
 }
 
 private fun cleanInline(value: String): String {
@@ -3823,3 +2700,12 @@ val LurgText = Color(0xFFF5F5F7)
 val LurgMuted = Color(0xFF9898A1)
 private val LurgAccent = Color(0xFFFACC15)
 private val LurgBlue = Color(0xFF2F9DEF)
+
+// Strict graphite/orange editor surface shared by the canvas and floating docks.
+private val EditorBackground = Color(0xFF111110)
+private val EditorPanel = Color(0xFF181817)
+private val EditorBorder = Color(0xFF272725)
+private val EditorAccent = Color(0xFFF97316)
+private val EditorInk = Color(0xFFF2EDE4)
+private val EditorMuted = Color(0xFF918C84)
+private val EditorField = Color(0xFF232320)

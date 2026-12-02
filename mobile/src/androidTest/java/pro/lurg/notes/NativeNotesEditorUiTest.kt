@@ -83,7 +83,8 @@ class NativeNotesEditorUiTest {
     compose.onNodeWithText("UI editor fixture").performClick()
     compose.waitUntil(10000) { compose.onAllNodesWithContentDescription("Текст заметки").fetchSemanticsNodes().isNotEmpty() }
     val text = compose.onAllNodesWithContentDescription("Текст заметки")[0]
-    text.performTextReplacement("One **bold** and _italic_ text changed")
+    val document = "# UI editor fixture\n\nOne **bold** and _italic_ text changed\n\n1. First\n\n2. Second\n\n```\nval literal = **source**\nsecond line\n```"
+    text.performTextReplacement(document)
     screenshot("notes-editor-live-20261010")
     compose.onNodeWithContentDescription("Форматирование").performClick()
     compose.onNodeWithContentDescription("Назад из форматирования").assertExists()
@@ -103,9 +104,9 @@ class NativeNotesEditorUiTest {
     scenario!!.recreate()
     waitText("UI editor fixture")
     val dao = (context.applicationContext as LurgNotesApplication).database.notesDao()
-    withTimeout(5000) { while (JSONObject(dao.blocks(note.id)[1].contentJson).getString("text") != "One **bold** and _italic_ text changed") delay(50) }
+    withTimeout(5000) { while (dao.note(note.id, owner)?.markdown != document) delay(50) }
     val persisted = dao.blocks(note.id)
-    assertEquals(listOf("ui-title", "ui-text", "ui-number1", "ui-number2", "ui-code"), persisted.map { it.id })
+    assertEquals(listOf("heading1", "paragraph", "numbered", "numbered", "code"), persisted.map { it.type })
     assertEquals("One **bold** and _italic_ text changed", JSONObject(persisted[1].contentJson).getString("text"))
     assertEquals("val literal = **source**\nsecond line", JSONObject(persisted.last().contentJson).getString("text"))
   }

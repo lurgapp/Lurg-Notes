@@ -1,7 +1,7 @@
 # Lurg Notes
 
 Исходный код Lurg Notes. Android-приложения объединены в одно Gradle-монорепо:
-телефонный клиент **0.5.22** (`:mobile`) и клиент **Wear OS 1.2.6** (`:wear`).
+телефонный клиент **0.5.23** (`:mobile`) и клиент **Wear OS 1.2.6** (`:wear`).
 Оба приложения имеют `applicationId = pro.lurg.notes` и общий код в
 библиотеке `:shared`. Для Play-пары и Wearable Data Layer release-APK
 подписываются одним сертификатом; локальная debug-подпись у них также общая.

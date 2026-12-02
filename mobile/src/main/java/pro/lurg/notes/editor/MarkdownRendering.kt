@@ -10,6 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 
 private val Ink = Color(0xFFF5F6F8)
 private val Link = Color(0xFF67B9FA)
@@ -95,6 +97,17 @@ fun MarkdownDocumentPreview(source: String, modifier: Modifier = Modifier) {
             }
           } }
         }
+        "image" -> {
+          if (block.text.startsWith("content://") || block.text.startsWith("file://")) {
+            AsyncImage(
+              model = block.text,
+              contentDescription = "Изображение в заметке",
+              contentScale = ContentScale.Fit,
+              modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)),
+            )
+          } else Text("Изображение", color = Muted, fontSize = 15.sp)
+        }
+        "file" -> Text("Приложенный файл", color = Link, fontSize = 15.sp)
         else -> InlineMarkdownText(block.text, style = TextStyle(color = Ink, fontSize = 17.sp, lineHeight = 25.sp))
       }
     }
@@ -148,6 +161,9 @@ fun previewBlocks(source: String): List<PreviewBlock> {
       line.startsWith("- [x] ", true) -> blocks += PreviewBlock("text", "☑ ${line.drop(6)}")
       line.startsWith("- [ ] ") -> blocks += PreviewBlock("text", "☐ ${line.drop(6)}")
       line.startsWith("- ") || line.startsWith("* ") -> blocks += PreviewBlock("text", "• ${line.drop(2)}")
+      line.startsWith("![") && line.contains("](") -> blocks += PreviewBlock("image", line.substringAfter("](").substringBeforeLast(")"))
+      line.startsWith("[PDF]") || line.startsWith("[Видео]") || line.startsWith("[Файл]") ->
+        blocks += PreviewBlock("file", line.substringAfterLast("](").substringBeforeLast(")"))
       else -> blocks += PreviewBlock("text", lines[index])
     }
     index++
