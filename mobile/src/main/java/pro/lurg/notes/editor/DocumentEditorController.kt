@@ -51,17 +51,18 @@ internal class DocumentEditorController(
       value = next
       return
     }
+    val normalized = MarkdownClipboardManager.normalizeInsertedSlice(value.text, next)
     val now = System.nanoTime()
-    val typing = isSingleCharacterEdit(value.text, next.text) &&
+    val typing = isSingleCharacterEdit(value.text, normalized.text) &&
       now - lastTypingAt <= TYPING_GROUP_NANOS &&
-      abs(next.selection.end - lastTypingCursor) <= 2
+      abs(normalized.selection.end - lastTypingCursor) <= 2
     if (!typing) pushUndo(value)
     redoStack.clear()
     canRedo = false
-    value = next
+    value = normalized
     lastTypingAt = now
-    lastTypingCursor = next.selection.end
-    onChanged(next.text)
+    lastTypingCursor = normalized.selection.end
+    onChanged(normalized.text)
   }
 
   fun undo() {

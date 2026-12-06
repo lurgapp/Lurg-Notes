@@ -38,8 +38,38 @@ object InlineMarkdown {
       var at = raw.indexOf(mark, start)
       while (at >= 0 && at + mark.length <= end) {
         if (mathMask[at]) { at = raw.indexOf(mark, at + 1); continue }
-        if (!escaped(at)) return at
-        at = raw.indexOf(mark, at + 1)
+        if (escaped(at)) { at = raw.indexOf(mark, at + 1); continue }
+        if (mark == "*" || mark == "_") {
+          val ch = mark[0]
+          if (at > start && raw[at - 1] == ch) { at = raw.indexOf(mark, at + 1); continue }
+          var runLen = 1
+          while (at + runLen < end && raw[at + runLen] == ch) runLen++
+          if (runLen == 2) { at = raw.indexOf(mark, at + 2); continue }
+          val matchAt = if (runLen >= 3) at + runLen - 1 else at
+          if (mark == "_" && matchAt + 1 < end && raw[matchAt + 1].isLetterOrDigit()) {
+            at = raw.indexOf(mark, at + runLen); continue
+          }
+          return matchAt
+        }
+        if ((mark == "**" || mark == "__") && at + 2 < end && raw[at + 2] == mark[0]) {
+          val ch = mark[0]
+          var runLen = 2
+          while (at + runLen < end && raw[at + runLen] == ch) runLen++
+          if (runLen == 3) {
+            var singles = 0
+            var cursor = start
+            while (cursor < at) {
+              if (!mathMask[cursor] && !escaped(cursor) && raw[cursor] == ch) {
+                var innerRun = 1
+                while (cursor + innerRun < at && raw[cursor + innerRun] == ch) innerRun++
+                if (innerRun == 1) singles++
+                cursor += innerRun
+              } else cursor++
+            }
+            if (singles % 2 == 1) return at + 1
+          }
+        }
+        return at
       }
       return -1
     }
@@ -48,10 +78,21 @@ object InlineMarkdown {
       var index = start
       while (index < end) {
         if (mathMask[index]) { index++; continue }
-        if (raw[index] == '\\' && index + 1 < end && raw[index + 1] in "\\`*_~[]()$") {
+        if (raw[index] == '\\' && index + 1 < end && raw[index + 1] in "\\`*_~[]()$|#>") {
           hide(index, index + 1); index += 2; continue
         }
-        if (raw[index] == '[' && !escaped(index)) {
+        if (raw[index] == '<' && !escaped(index)) {
+          val close = raw.indexOf('>', index + 1)
+          if (close > index + 1 && close < end) {
+            val target = raw.substring(index + 1, close)
+            if (safeLink(target)) {
+              hide(index, index + 1); hide(close, close + 1)
+              sourceRuns += InlineRun(index + 1, close, "link", target)
+              index = close + 1; continue
+            }
+          }
+        }
+        if (raw[index] == '[' && !escaped(index) && (index == 0 || raw[index - 1] != '!')) {
           val labelEnd = closing("](", index + 1, end)
           if (labelEnd >= 0) {
             // Balanced parentheses are supported in URLs, e.g. Wikipedia links.

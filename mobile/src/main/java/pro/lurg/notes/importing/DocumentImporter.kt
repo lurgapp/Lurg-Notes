@@ -57,7 +57,7 @@ object DocumentImporter {
             Kind.DOC -> docToText(bytes)
             Kind.ODT -> odtToText(bytes)
             Kind.RTF -> rtfToText(bytes)
-            Kind.HTML -> htmlToMarkdown(decodeText(bytes))
+            Kind.HTML -> HtmlMarkdownConverter.htmlToMarkdown(decodeText(bytes))
             Kind.EPUB -> epubToText(bytes)
             Kind.CSV -> csvToMarkdown(decodeText(bytes), fileName)
             Kind.JSON -> fenced(decodeText(bytes), "json")
@@ -201,9 +201,12 @@ object DocumentImporter {
         val out = StringBuilder()
         for (paragraph in paragraphs) {
             val content = paragraph.value
+            val normalizedContent = content
+                .replace(Regex("""<w:(?:br|cr)\s*/?>"""), "<w:t>\n</w:t>")
+                .replace(Regex("""<w:tab\s*/>"""), "<w:t>\t</w:t>")
             val text = Regex("""<w:t(?:\s[^>]*)?>(.*?)</w:t>""", RegexOption.DOT_MATCHES_ALL)
-                .findAll(content.replace(Regex("""<w:(?:br|cr)\s*/?>"""), "\n").replace(Regex("""<w:tab\s*/>"""), "\t"))
-                .joinToString("") { decodeEntities(it.groupValues[1]) }
+                .findAll(normalizedContent)
+                .joinToString("") { HtmlMarkdownConverter.decodeEntities(it.groupValues[1]) }
             val style = Regex("""<w:pStyle[^>]*w:val=["']([^"']+)["']""").find(content)?.groupValues?.get(1).orEmpty()
             val outline = Regex("""<w:outlineLvl[^>]*w:val=["'](\d+)["']""").find(content)?.groupValues?.get(1)?.toIntOrNull()
             val heading = headingLevel(style) ?: outline?.let { it + 1 }
@@ -263,7 +266,7 @@ object DocumentImporter {
                 " ".repeat(match.groupValues[1].toIntOrNull()?.coerceIn(1, 20) ?: 1)
             }
             body = body.replace(Regex("""<text:(?:line-break|tab)\s*/>"""), "\n")
-            val text = decodeEntities(body.replace(Regex("<[^>]+>"), "")).trim()
+            val text = HtmlMarkdownConverter.decodeEntities(body.replace(Regex("<[^>]+>"), "")).trim()
             if (text.isBlank()) continue
             val prefix = if (block.groupValues[1] == "h") "#".repeat((level ?: 1).coerceIn(1, 6)) + " " else ""
             out.append(prefix).append(text).append("\n\n")
@@ -389,42 +392,12 @@ object DocumentImporter {
         return out.toString()
     }
 
-    private fun htmlToMarkdown(source: String): String {
-        var text = source.replace(Regex("(?is)<(script|style|head)[^>]*>.*?</\\1>"), "")
-        text = text.replace(Regex("(?is)<pre[^>]*>(.*?)</pre>")) { match ->
-            "```\n" + decodeEntities(match.groupValues[1].replace(Regex("<[^>]+>"), "")) + "\n```\n\n"
-        }
-        text = text.replace(Regex("(?is)<h([1-6])[^>]*>(.*?)</h\\1>")) { match ->
-            val level = match.groupValues[1].toIntOrNull()?.coerceIn(1, 6) ?: 1
-            "#".repeat(level) + " " + decodeEntities(match.groupValues[2].replace(Regex("<[^>]+>"), "")).trim() + "\n\n"
-        }
-        text = text.replace(Regex("(?is)<li[^>]*>(.*?)</li>")) { match ->
-            "- " + decodeEntities(match.groupValues[1].replace(Regex("<[^>]+>"), "")).trim() + "\n"
-        }
-        text = text.replace(Regex("(?is)<p[^>]*>(.*?)</p>")) { match ->
-            decodeEntities(match.groupValues[1].replace(Regex("<[^>]+>"), "")).trim() + "\n\n"
-        }
-        text = text.replace(Regex("(?i)<br\\s*/?>"), "\n")
-        text = text.replace(Regex("(?is)<(strong|b)[^>]*>(.*?)</\\1>")) { match ->
-            "**" + decodeEntities(match.groupValues[2].replace(Regex("<[^>]+>"), "")).trim() + "**"
-        }
-        text = text.replace(Regex("(?is)<(em|i)[^>]*>(.*?)</\\1>")) { match ->
-            "*" + decodeEntities(match.groupValues[2].replace(Regex("<[^>]+>"), "")).trim() + "*"
-        }
-        text = text.replace(Regex("(?is)<code[^>]*>(.*?)</code>")) { match ->
-            "`" + decodeEntities(match.groupValues[1].replace(Regex("<[^>]+>"), "")).trim() + "`"
-        }
-        text = text.replace(Regex("(?i)</(?:div|section|article|tr|table|ul|ol)>"), "\n")
-        text = text.replace(Regex("<[^>]+>"), "")
-        return decodeEntities(text)
-    }
-
     private fun epubToText(bytes: ByteArray): String {
         val names = zipEntryNames(bytes)
         val htmlNames = names.filter { it.endsWith(".xhtml", true) || it.endsWith(".html", true) || it.endsWith(".htm", true) }
             .sorted()
         if (htmlNames.isEmpty()) throw DocumentImportException("В EPUB не найден текст")
-        return htmlNames.mapNotNull { name -> zipEntry(bytes, name)?.let { htmlToMarkdown(decodeText(it)) } }
+        return htmlNames.mapNotNull { name -> zipEntry(bytes, name)?.let { HtmlMarkdownConverter.htmlToMarkdown(decodeText(it)) } }
             .joinToString("\n\n---\n\n")
     }
 
@@ -435,7 +408,7 @@ object DocumentImporter {
         if (rows.size > 400 || rows.maxOfOrNull { it.size } ?: 0 > 20) return source
         val columns = rows.maxOf { it.size }
         val normalized = rows.map { row -> row + List(columns - row.size) { "" } }
-        fun cell(value: String): String = value.replace("|", "\\|").replace("\n", "<br>").trim()
+        fun cell(value: String): String = value.replace("|", "\\|").replace("\n", " ").trim()
         val header = normalized.first()
         return buildString {
             append("| ").append(header.joinToString(" | ") { cell(it) }).append(" |\n")
@@ -498,6 +471,7 @@ object DocumentImporter {
         val out = StringBuilder()
         val paragraph = StringBuilder()
         var fence: String? = null
+        var inMath = false
         fun flush() {
             val value = paragraph.toString().trim()
             if (value.isNotEmpty()) {
@@ -513,6 +487,11 @@ object DocumentImporter {
                 if (trimmed.startsWith(fence)) { fence = null; out.append('\n') }
                 continue
             }
+            if (inMath) {
+                out.append('\n').append(line)
+                if ("$$" in trimmed) { inMath = false; out.append('\n') }
+                continue
+            }
             when {
                 trimmed.isBlank() -> {
                     flush()
@@ -522,7 +501,13 @@ object DocumentImporter {
                     flush()
                     if (out.isNotEmpty() && !out.endsWith("\n")) out.append('\n')
                     fence = trimmed.take(3)
-                    out.append(line).append('\n')
+                    out.append(line)
+                }
+                trimmed.startsWith("$$") && !trimmed.drop(2).contains("$$") -> {
+                    flush()
+                    if (out.isNotEmpty() && !out.endsWith("\n")) out.append('\n')
+                    inMath = true
+                    out.append(line)
                 }
                 isMarkdownLine(trimmed) -> {
                     flush()
@@ -541,32 +526,15 @@ object DocumentImporter {
 
     private fun isMarkdownLine(line: String): Boolean {
         if (Regex("""^#{1,6}\s""").containsMatchIn(line)) return true
-        if (Regex("""^[-*+]\s""").containsMatchIn(line)) return true
+        if (Regex("""^[-*+•]\s""").containsMatchIn(line)) return true
+        if (Regex("""^[☐☑]\s""").containsMatchIn(line)) return true
         if (Regex("""^\d+[.)]\s""").containsMatchIn(line)) return true
-        if (line.startsWith(">")) return true
+        if (line == ">" || line.startsWith("> ")) return true
         if (line.startsWith("|")) return true
         if (line.startsWith("$$") || line.startsWith("\\[") || line.startsWith("\\(")) return true
         if (line.startsWith("\\begin{")) return true
-        if (line == "---" || line == "***" || line == "___") return true
+        if (Regex("""^([-*_])(?:\s*\1){2,}\s*$""").matches(line)) return true
         if (line.startsWith("    ")) return true
         return false
-    }
-
-    private fun decodeEntities(value: String): String {
-        var text = value
-            .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&#39;", "'")
-        text = Regex("""&#x([0-9a-fA-F]+);""").replace(text) { match ->
-            match.groupValues[1].toIntOrNull(16)?.let { String(Character.toChars(it)) } ?: match.value
-        }
-        text = Regex("""&#(\d+);""").replace(text) { match ->
-            match.groupValues[1].toIntOrNull()?.let { String(Character.toChars(it)) } ?: match.value
-        }
-        return text
     }
 }

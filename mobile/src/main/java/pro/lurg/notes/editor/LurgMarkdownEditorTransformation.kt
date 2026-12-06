@@ -10,6 +10,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -69,8 +70,8 @@ class LurgMarkdownEditorTransformation(
     "code" -> SpanStyle(color = Color(0xFFF4C08A), fontFamily = FontFamily.Monospace, background = codeSurface)
     "link" -> SpanStyle(color = accent, textDecoration = TextDecoration.Underline)
     "table" -> SpanStyle(color = ink, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
-    "sub" -> SpanStyle(fontSize = 0.64.em, color = Color(0xFFF7B267))
-    "sup" -> SpanStyle(fontSize = 0.64.em, color = Color(0xFFF7B267))
+    "sub" -> SpanStyle(fontSize = 0.64.em, baselineShift = BaselineShift(-0.24f), color = Color(0xFFF7B267))
+    "sup" -> SpanStyle(fontSize = 0.64.em, baselineShift = BaselineShift(0.40f), color = Color(0xFFF7B267))
     else -> SpanStyle()
   }
 }
@@ -235,37 +236,43 @@ private class MarkdownDisplayBuilder(private val raw: String) {
 
   private fun detectPrefix(line: String): Prefix? {
     if (line.isEmpty()) return null
-    if (line.startsWith("![") || line.startsWith("!Изображение")) {
-      return Prefix(line.length, "▧ Изображение", "link")
+    val trimmed = line.trimStart()
+    val indent = line.substring(0, line.length - trimmed.length)
+    if (trimmed.startsWith("![") || trimmed.startsWith("!Изображение")) {
+      return Prefix(line.length, "${indent}▧ Изображение", "link")
     }
-    if (line.startsWith("[PDF]")) return Prefix(line.length, "PDF · файл", "link")
-    if (line.startsWith("[Видео]")) return Prefix(line.length, "▶ Видео", "link")
-    if (line.startsWith("[Файл]")) return Prefix(line.length, "Файл", "link")
-    if (line.startsWith("|")) {
-      val body = line.trim().trim('|')
+    if (trimmed.startsWith("[PDF]")) return Prefix(line.length, "${indent}PDF · файл", "link")
+    if (trimmed.startsWith("[Видео]")) return Prefix(line.length, "${indent}▶ Видео", "link")
+    if (trimmed.startsWith("[Файл]")) return Prefix(line.length, "${indent}Файл", "link")
+    if (trimmed.startsWith("|")) {
+      val body = trimmed.trim().trim('|')
       if (body.isNotEmpty() && body.all { it == '-' || it == ':' || it == '|' || it == ' ' } && body.contains('-')) {
-        return Prefix(line.length, "────────", "quote")
+        return Prefix(line.length, "${indent}────────", "quote")
       }
       return Prefix(0, "", "table")
     }
     HEADING.find(line)?.let { match ->
-      val level = match.groupValues[1].length.coerceIn(1, 3)
+      val level = match.groupValues[2].length.coerceIn(1, 3)
       return Prefix(match.value.length, "", "heading$level")
     }
     CHECKLIST.find(line)?.let { match ->
-      return Prefix(match.value.length, if (match.groupValues[1].isBlank()) "☐ " else "☑ ", "checklist")
+      val checked = match.groupValues[2].equals("x", ignoreCase = true)
+      return Prefix(match.value.length, "${match.groupValues[1]}${if (checked) "☑ " else "☐ "}", "checklist")
     }
-    BULLET.find(line)?.let {
-      return Prefix(it.value.length, "• ", "bullet")
+    UNICODE_CHECKLIST.find(line)?.let { match ->
+      return Prefix(match.value.length, "${match.groupValues[1]}${match.groupValues[2]} ", "checklist")
+    }
+    BULLET.find(line)?.let { match ->
+      return Prefix(match.value.length, "${match.groupValues[1]}• ", "bullet")
     }
     NUMBERED.find(line)?.let {
       return Prefix(0, "", "numbered")
     }
     QUOTE.find(line)?.let { match ->
-      return Prefix(match.value.length, "", "quote")
+      return Prefix(match.value.length, match.groupValues[1], "quote")
     }
-    if (RULE.matches(line)) {
-      return Prefix(line.length, "────────", "quote")
+    if (RULE.matches(trimmed)) {
+      return Prefix(line.length, "${indent}────────", "quote")
     }
     return null
   }
@@ -278,12 +285,13 @@ private class MarkdownDisplayBuilder(private val raw: String) {
   }
 
   private companion object {
-    val HEADING = Regex("^(#{1,6})[ \\t]+")
-    val CHECKLIST = Regex("^[-*+][ \\t]+\\[([ xX])][ \\t]+")
-    val BULLET = Regex("^[-*+][ \\t]+")
-    val NUMBERED = Regex("^\\d+[.)][ \\t]+")
-    val QUOTE = Regex("^>[ \\t]?")
-    val RULE = Regex("^(-{3,}|\\*{3,}|_{3,})\\s*")
+    val HEADING = Regex("^([ \\t]*)(#{1,6})[ \\t]+")
+    val CHECKLIST = Regex("^([ \\t]*)[-*+][ \\t]+\\[([ xX]?)](?:[ \\t]+|$)")
+    val UNICODE_CHECKLIST = Regex("^([ \\t]*)([☐☑])[ \\t]+")
+    val BULLET = Regex("^([ \\t]*)(?:[-*+•])[ \\t]+")
+    val NUMBERED = Regex("^[ \\t]*\\d+[.)][ \\t]+")
+    val QUOTE = Regex("^([ \\t]*)>[ \\t]?")
+    val RULE = Regex("^([-*_])(?:[ \\t]*\\1){2,}[ \\t]*$")
   }
 
 }

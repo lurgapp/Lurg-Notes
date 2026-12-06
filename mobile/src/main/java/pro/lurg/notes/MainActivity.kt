@@ -99,6 +99,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalFocusManager
@@ -108,10 +109,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.VisualTransformation
+import pro.lurg.notes.data.MarkdownBlockParser
 import pro.lurg.notes.editor.DocumentEditorController
 import pro.lurg.notes.editor.DocumentEditorSnapshot
 import pro.lurg.notes.editor.InlineMarkdown
 import pro.lurg.notes.editor.LurgMarkdownEditorTransformation
+import pro.lurg.notes.editor.MarkdownClipboardManager
 import pro.lurg.notes.editor.MarkdownDocumentPreview
 import pro.lurg.notes.data.normalizeMathDelimiters
 import pro.lurg.notes.editor.MarkdownTransforms
@@ -1410,15 +1413,16 @@ private fun MotionTab(label: String, selected: Boolean, onClick: () -> Unit) {
 
 private fun documentPreview(markdown: String, title: String): String {
   val lines = markdown.lineSequence().map(String::trim).filter(String::isNotBlank).take(8).toList()
-  if (lines.windowed(2).any { (first, second) -> first.startsWith("|") && second.contains("---") }) return "Таблица"
+  if (lines.windowed(2).any { (first, second) -> '|' in first && MarkdownBlockParser.isMarkdownTableSeparator(second) }) return "Таблица"
   return lines.firstOrNull { line ->
     line != title && !line.startsWith("#") && !line.startsWith("![")
   }?.let { line ->
     when {
-      line.startsWith("```") -> "Код"
+      line.startsWith("```") || line.startsWith("~~~") -> "Код"
+      line.startsWith("$$") -> "Формула"
       line.startsWith("[PDF") -> "PDF"
       line.startsWith("[Видео]") -> "Видео"
-      else -> line.replace(Regex("^[-*]\\s+(\\[[ xX]\\]\\s+)?|^>\\s+|^\\d+\\.\\s+"), "")
+      else -> cleanInline(line.replace(Regex("^[-*+•]\\s+(\\[[ xX]?\\]\\s+)?|^>\\s*|^\\d+[.)]\\s+"), ""))
     }
   }.orEmpty()
 }
@@ -1889,8 +1893,11 @@ private fun ContinuousDocumentEditor(
             }
           }
         } else {
+          val baseClipboard = LocalClipboardManager.current
+          val markdownClipboard = remember(context, baseClipboard) { MarkdownClipboardManager(context, baseClipboard) }
           CompositionLocalProvider(
-            androidx.compose.foundation.text.selection.LocalTextSelectionColors provides selectionColors
+            androidx.compose.foundation.text.selection.LocalTextSelectionColors provides selectionColors,
+            LocalClipboardManager provides markdownClipboard,
           ) {
             BasicTextField(
               value = controller.value,

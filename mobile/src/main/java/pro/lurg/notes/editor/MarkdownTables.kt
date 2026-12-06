@@ -24,7 +24,7 @@ object MarkdownTables {
 
   fun rows(markdown: String): List<List<String>> = markdown.lineSequence()
     .filter(String::isNotBlank).map(::cells)
-    .filter { row -> row.isNotEmpty() && !row.all { it.matches(Regex("^:?-{3,}:?$")) } }.toList()
+    .filter { row -> row.isNotEmpty() && !row.all { it.matches(Regex("^:?-{2,}:?$")) } }.toList()
 
   fun serialize(rows: List<List<String>>): String {
     val columns = rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1

@@ -260,102 +260,11 @@ class NotesRepository(
     .orEmpty()
 
   companion object {
-    fun markdownToBlocks(markdown: String): List<DocumentBlock> {
-    val lines = normalizeMathDelimiters(markdown).lines()
-    val result = mutableListOf<DocumentBlock>()
-    var index = 0
-    fun add(type: String, text: String = "", checked: Boolean = false, uri: String? = null) {
-      result += DocumentBlock(UUID.randomUUID().toString(), "${(result.size + 1) * 1000}.0000000000", type, text, checked, uri)
-    }
-    while (index < lines.size) {
-      val line = lines[index]
-      val trimmed = line.trim()
-      when {
-        trimmed.startsWith("$$") -> {
-          val math = StringBuilder()
-          if (trimmed.length > 2 && trimmed.substring(2).contains("$$")) {
-            math.append(trimmed.substring(2).substringBefore("$$"))
-          } else {
-            math.append(trimmed.removePrefix("$$"))
-            index++
-            while (index < lines.size && !lines[index].contains("$$")) {
-              math.append('\n').append(lines[index])
-              index++
-            }
-            if (index < lines.size) math.append('\n').append(lines[index].substringBefore("$$"))
-          }
-          add("math", math.toString().trim())
-        }
-        trimmed.startsWith("|") && index + 1 < lines.size && lines[index + 1].contains("---") -> {
-          val table = mutableListOf<String>()
-          while (index < lines.size && lines[index].trim().startsWith("|")) table += lines[index++]
-          add("table", table.joinToString("\n")); index -= 1
-        }
-        trimmed.startsWith("```") -> {
-          val code = mutableListOf<String>(); index += 1
-          while (index < lines.size && !lines[index].trim().startsWith("```")) code += lines[index++]
-          add("code", code.joinToString("\n"))
-        }
-        trimmed == "---" || trimmed == "***" -> add("divider")
-        trimmed.startsWith("![") && trimmed.contains("](") -> add("image", uri = trimmed.substringAfter("](").substringBeforeLast(")"))
-        trimmed.startsWith("[PDF]") -> add("file", uri = trimmed.substringAfter("](").substringBeforeLast(")"))
-        trimmed.startsWith("### ") -> add("heading3", trimmed.removePrefix("### "))
-        trimmed.startsWith("## ") -> add("heading2", trimmed.removePrefix("## "))
-        trimmed.startsWith("# ") -> add("heading1", trimmed.removePrefix("# "))
-        trimmed.startsWith("> ") -> add("quote", trimmed.removePrefix("> "))
-        trimmed.startsWith("- [x] ", true) -> add("checklist", trimmed.drop(6), true)
-        trimmed.startsWith("- [ ] ") -> add("checklist", trimmed.drop(6), false)
-        trimmed.startsWith("- ") || trimmed.startsWith("* ") -> add("bullet", trimmed.drop(2))
-        Regex("^\\d+\\.\\s+").containsMatchIn(trimmed) -> add("numbered", trimmed.substringAfter(". "))
-        trimmed.isNotBlank() -> add("paragraph", line)
-      }
-      index += 1
-    }
-    return result.ifEmpty { listOf(DocumentBlock(UUID.randomUUID().toString(), "1000.0000000000", "paragraph")) }
-  }
+    fun markdownToBlocks(markdown: String): List<DocumentBlock> = MarkdownBlockParser.markdownToBlocks(markdown)
 
-
-    fun blocksToMarkdown(blocks: List<DocumentBlock>, separator: String = "\n"): String {
-      var number = 0
-      return blocks.joinToString(separator) { block ->
-      if (block.type == "numbered") number++ else number = 0
-      when (block.type) {
-        "heading1" -> "# ${block.text}"
-        "heading2" -> "## ${block.text}"
-        "heading3" -> "### ${block.text}"
-        "bullet" -> "- ${block.text}"
-        "numbered" -> "$number. ${block.text}"
-        "checklist" -> "- [${if (block.checked) "x" else " "}] ${block.text}"
-        "quote" -> block.text.lineSequence().joinToString("\n") { "> $it" }
-        "code" -> "```\n${block.text}\n```"
-        "divider" -> "---"
-        "math" -> "$$${block.text}$$"
-        "image" -> "![Изображение](${block.uri.orEmpty()})"
-        "file" -> "[PDF](${block.uri.orEmpty()})"
-        else -> block.text
-      }
-    }
-    }
+    fun blocksToMarkdown(blocks: List<DocumentBlock>, separator: String = "\n"): String =
+      MarkdownBlockParser.blocksToMarkdown(blocks, separator)
   }
-}
-
-/** ChatGPT and many sites paste display math as \[...\] and inline math as \(...\). */
-fun normalizeMathDelimiters(source: String): String {
-  var text = source
-  text = Regex("""\\\[(.*?)\\\]""", RegexOption.DOT_MATCHES_ALL).replace(text) { match ->
-    "$$" + match.groupValues[1].trim() + "$$"
-  }
-  text = Regex("""\\\((.*?)\\\)""", RegexOption.DOT_MATCHES_ALL).replace(text) { match ->
-    "$" + match.groupValues[1].trim() + "$"
-  }
-  text = Regex("""\\begin\{equation\}(.*?)\\end\{equation\}""", RegexOption.DOT_MATCHES_ALL).replace(text) { match ->
-    "$$" + match.groupValues[1].trim() + "$$"
-  }
-  // Spaces just inside $...$ are common after copy/paste and would otherwise hide the formula.
-  text = Regex("""(?<!\$)\$([^$\n]+)\$(?!\$)""").replace(text) { match ->
-    "$" + match.groupValues[1].trim() + "$"
-  }
-  return text
 }
 
 private fun NoteBlockEntity.toDocumentBlock(): DocumentBlock {

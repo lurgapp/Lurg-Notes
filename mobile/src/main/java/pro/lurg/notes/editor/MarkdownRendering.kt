@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import pro.lurg.notes.data.MarkdownBlockParser
+import pro.lurg.notes.data.normalizeMathDelimiters
 
 private val Ink = Color(0xFFF5F6F8)
 private val Link = Color(0xFF67B9FA)
@@ -82,7 +84,10 @@ fun MarkdownDocumentPreview(source: String, modifier: Modifier = Modifier) {
         "code" -> Text(block.text, color = Ink, fontSize = 14.sp, fontFamily = FontFamily.Monospace,
           modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF202A34)).horizontalScroll(rememberScrollState()).padding(14.dp))
         "divider" -> Box(Modifier.fillMaxWidth().height(1.dp).background(Muted.copy(alpha = .35f)))
-        "quote" -> Row { Box(Modifier.width(3.dp).height(32.dp).background(Link)); InlineMarkdownText(block.text, Modifier.padding(start = 12.dp), TextStyle(color = Muted, fontSize = 17.sp, lineHeight = 25.sp)) }
+        "quote" -> Row(Modifier.height(IntrinsicSize.Min)) {
+          Box(Modifier.width(3.dp).fillMaxHeight().background(Link))
+          InlineMarkdownText(block.text, Modifier.padding(start = 12.dp), TextStyle(color = Muted, fontSize = 17.sp, lineHeight = 25.sp))
+        }
         "h1", "h2", "h3" -> InlineMarkdownText(block.text, style = TextStyle(color = Ink, fontSize = when (block.kind) { "h1" -> 28.sp; "h2" -> 23.sp; else -> 20.sp }, fontWeight = FontWeight.Bold))
         "math" -> MathFormula(
           parseMath(block.text),
@@ -116,9 +121,13 @@ fun MarkdownDocumentPreview(source: String, modifier: Modifier = Modifier) {
 
 data class PreviewBlock(val kind: String, val text: String)
 fun previewBlocks(source: String): List<PreviewBlock> {
-  val lines = source.lines()
+  val lines = normalizeMathDelimiters(source).lines()
   val blocks = mutableListOf<PreviewBlock>()
   var index = 0
+  val headingRegex = Regex("""^(#{1,6})\s+(.*)$""")
+  val checklistRegex = Regex("""^[-*+]\s+\[([ xX]?)\]\s*(.*)$""")
+  val bulletRegex = Regex("""^[-*+•]\s+(.*)$""")
+  val dividerRegex = Regex("""^([-*_])(?:\s*\1){2,}\s*$""")
   while (index < lines.size) {
     val line = lines[index].trim()
     when {
@@ -147,20 +156,37 @@ fun previewBlocks(source: String): List<PreviewBlock> {
         while (index < lines.size && !lines[index].trim().startsWith(fence)) code += lines[index++]
         blocks += PreviewBlock("code", code.joinToString("\n"))
       }
-      line.startsWith("|") && index + 1 < lines.size && lines[index + 1].contains("---") -> {
+      MarkdownBlockParser.isTableStart(lines, index) -> {
         val rows = mutableListOf<String>()
-        while (index < lines.size && lines[index].trim().startsWith("|")) rows += lines[index++]
+        while (index < lines.size && lines[index].trim().isNotBlank() && '|' in lines[index]) rows += lines[index++].trim()
         blocks += PreviewBlock("table", rows.joinToString("\n")); index--
       }
       line.isBlank() -> blocks += PreviewBlock("space", "")
-      line == "---" || line == "***" -> blocks += PreviewBlock("divider", "")
-      line.startsWith("### ") -> blocks += PreviewBlock("h3", line.drop(4))
-      line.startsWith("## ") -> blocks += PreviewBlock("h2", line.drop(3))
-      line.startsWith("# ") -> blocks += PreviewBlock("h1", line.drop(2))
-      line.startsWith("> ") -> blocks += PreviewBlock("quote", line.drop(2))
-      line.startsWith("- [x] ", true) -> blocks += PreviewBlock("text", "☑ ${line.drop(6)}")
-      line.startsWith("- [ ] ") -> blocks += PreviewBlock("text", "☐ ${line.drop(6)}")
-      line.startsWith("- ") || line.startsWith("* ") -> blocks += PreviewBlock("text", "• ${line.drop(2)}")
+      dividerRegex.matches(line) -> blocks += PreviewBlock("divider", "")
+      headingRegex.matchEntire(line) != null -> {
+        val match = headingRegex.matchEntire(line)!!
+        val level = match.groupValues[1].length.coerceIn(1, 3)
+        blocks += PreviewBlock("h$level", match.groupValues[2].replace(Regex("""\s+#+\s*$"""), ""))
+      }
+      line == ">" || line.startsWith("> ") -> {
+        val quoteLines = mutableListOf<String>()
+        while (index < lines.size && (lines[index].trim() == ">" || lines[index].trim().startsWith("> "))) {
+          val q = lines[index].trim()
+          quoteLines += if (q.startsWith("> ")) q.drop(2) else q.drop(1)
+          index++
+        }
+        blocks += PreviewBlock("quote", quoteLines.joinToString("\n"))
+        index--
+      }
+      checklistRegex.matchEntire(line) != null -> {
+        val match = checklistRegex.matchEntire(line)!!
+        val icon = if (match.groupValues[1].equals("x", true)) "☑" else "☐"
+        blocks += PreviewBlock("text", "$icon ${match.groupValues[2]}")
+      }
+      bulletRegex.matchEntire(line) != null -> {
+        val match = bulletRegex.matchEntire(line)!!
+        blocks += PreviewBlock("text", "• ${match.groupValues[1]}")
+      }
       line.startsWith("![") && line.contains("](") -> blocks += PreviewBlock("image", line.substringAfter("](").substringBeforeLast(")"))
       line.startsWith("[PDF]") || line.startsWith("[Видео]") || line.startsWith("[Файл]") ->
         blocks += PreviewBlock("file", line.substringAfterLast("](").substringBeforeLast(")"))
