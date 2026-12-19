@@ -15,7 +15,6 @@ object MarkdownBlockParser {
   private val numberedRegex = Regex("""^\d+[.)]\s+(.*)$""")
   private val dividerRegex = Regex("""^([-*_])(?:\s*\1){2,}\s*$""")
   private val imageRegex = Regex("""^!\[[^\]]*\]\(([^)]+)\)\s*$""")
-  private val tableSeparatorCellRegex = Regex("""^:?-{2,}:?$""")
 
   fun markdownToBlocks(markdown: String): List<DocumentBlock> {
     val lines = normalizeMathDelimiters(markdown).replace("\r\n", "\n").replace('\r', '\n').lines()
@@ -151,12 +150,7 @@ object MarkdownBlockParser {
     return '|' in lines[index].trim() && isMarkdownTableSeparator(lines[index + 1])
   }
 
-  fun isMarkdownTableSeparator(line: String): Boolean {
-    val trimmed = line.trim()
-    if ('|' !in trimmed || '-' !in trimmed) return false
-    val cells = MarkdownTables.cells(trimmed)
-    return cells.isNotEmpty() && cells.all { tableSeparatorCellRegex.matches(it) }
-  }
+  fun isMarkdownTableSeparator(line: String): Boolean = MarkdownTables.isSeparatorLine(line)
 
   private fun isQuoteLine(trimmed: String): Boolean = trimmed == ">" || trimmed.startsWith("> ")
 

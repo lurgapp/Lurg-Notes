@@ -27,6 +27,7 @@ object InlineMarkdown {
     val mathMask = BooleanArray(raw.length)
     math.forEach { range -> for (index in range.start until range.end) mathMask[index] = true }
     val hidden = BooleanArray(raw.length)
+    val lineBreakStarts = HashMap<Int, Int>()
     val sourceRuns = mutableListOf<InlineRun>()
     fun hide(start: Int, end: Int) { for (index in start until end) hidden[index] = true }
     fun escaped(index: Int): Boolean {
@@ -78,10 +79,16 @@ object InlineMarkdown {
       var index = start
       while (index < end) {
         if (mathMask[index]) { index++; continue }
-        if (raw[index] == '\\' && index + 1 < end && raw[index + 1] in "\\`*_~[]()$|#>") {
+        if (raw[index] == '\\' && index + 1 < end && raw[index + 1] in "\\`*_~[]()$|#><") {
           hide(index, index + 1); index += 2; continue
         }
         if (raw[index] == '<' && !escaped(index)) {
+          val brLength = matchLineBreakTag(raw, index, end)
+          if (brLength > 0) {
+            lineBreakStarts[index] = brLength
+            hide(index, index + brLength)
+            index += brLength; continue
+          }
           val close = raw.indexOf('>', index + 1)
           if (close > index + 1 && close < end) {
             val target = raw.substring(index + 1, close)
@@ -175,6 +182,15 @@ object InlineMarkdown {
         mathIndex++
         continue
       }
+      val brLength = lineBreakStarts[index]
+      if (brLength != null) {
+        val brVisible = display.length
+        for (step in 0 until brLength) rawToVisible[index + step] = brVisible
+        display.append('\n')
+        visibleToRaw += index
+        index += brLength
+        continue
+      }
       if (!hidden[index]) {
         display.append(raw[index])
         visibleToRaw += index
@@ -191,6 +207,56 @@ object InlineMarkdown {
 
   fun safeLink(target: String): Boolean = (target.startsWith("https://", true) || target.startsWith("http://", true) || target.startsWith("mailto:", true)) &&
     target.none { it.isWhitespace() || it.isISOControl() }
+
+  /** Matches only bare `<br>`, `<br/>`, `<br />` (case-insensitive, no attributes). */
+  fun matchLineBreakTag(raw: String, start: Int, end: Int = raw.length): Int {
+    if (start + 3 >= end || raw[start] != '<') return 0
+    if ((raw[start + 1] != 'b' && raw[start + 1] != 'B') || (raw[start + 2] != 'r' && raw[start + 2] != 'R')) return 0
+    var cursor = start + 3
+    while (cursor < end && (raw[cursor] == ' ' || raw[cursor] == '\t')) cursor++
+    if (cursor < end && raw[cursor] == '/') {
+      cursor++
+      while (cursor < end && (raw[cursor] == ' ' || raw[cursor] == '\t')) cursor++
+    }
+    return if (cursor < end && raw[cursor] == '>') (cursor - start + 1) else 0
+  }
+
+  /** Converts only bare `<br>`, `<br/>`, `<br />` outside inline code into `\n`; other HTML stays literal. */
+  fun replaceLineBreakTagsOutsideCode(raw: String): String {
+    if ('<' !in raw) return raw
+    val out = StringBuilder(raw.length)
+    var index = 0
+    while (index < raw.length) {
+      if (raw[index] == '\\' && index + 1 < raw.length) {
+        out.append(raw, index, index + 2)
+        index += 2
+        continue
+      }
+      if (raw[index] == '`') {
+        var run = 1
+        while (index + run < raw.length && raw[index + run] == '`') run++
+        val fence = "`".repeat(run)
+        val close = raw.indexOf(fence, index + run)
+        if (close >= 0) {
+          out.append(raw, index, close + run)
+          index = close + run
+        } else {
+          out.append(fence)
+          index += run
+        }
+        continue
+      }
+      val brLen = matchLineBreakTag(raw, index)
+      if (brLen > 0) {
+        out.append('\n')
+        index += brLen
+      } else {
+        out.append(raw[index])
+        index++
+      }
+    }
+    return out.toString()
+  }
 }
 
 private fun mathRanges(raw: String): List<MathRange> {

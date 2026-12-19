@@ -14,6 +14,8 @@ import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import pro.lurg.notes.data.MarkdownBlockParser
+import pro.lurg.notes.editor.MarkdownTables
 import kotlin.math.min
 
 /**
@@ -70,6 +72,13 @@ class LurgMarkdownEditorTransformation(
     "code" -> SpanStyle(color = Color(0xFFF4C08A), fontFamily = FontFamily.Monospace, background = codeSurface)
     "link" -> SpanStyle(color = accent, textDecoration = TextDecoration.Underline)
     "table" -> SpanStyle(color = ink, fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+    "tableSeparator" -> SpanStyle(color = muted.copy(alpha = 0.65f), fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+    "syntaxKeyword" -> SpanStyle(color = Color(0xFFFF7B72), fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, background = codeSurface)
+    "syntaxString" -> SpanStyle(color = Color(0xFFA5D6FF), fontFamily = FontFamily.Monospace, background = codeSurface)
+    "syntaxComment" -> SpanStyle(color = Color(0xFF8B949E), fontStyle = FontStyle.Italic, fontFamily = FontFamily.Monospace, background = codeSurface)
+    "syntaxNumber" -> SpanStyle(color = Color(0xFF79C0FF), fontFamily = FontFamily.Monospace, background = codeSurface)
+    "syntaxType" -> SpanStyle(color = Color(0xFFFFA657), fontFamily = FontFamily.Monospace, background = codeSurface)
+    "syntaxAnnotation" -> SpanStyle(color = Color(0xFFD2A8FF), fontFamily = FontFamily.Monospace, background = codeSurface)
     "sub" -> SpanStyle(fontSize = 0.64.em, baselineShift = BaselineShift(-0.24f), color = Color(0xFFF7B267))
     "sup" -> SpanStyle(fontSize = 0.64.em, baselineShift = BaselineShift(0.40f), color = Color(0xFFF7B267))
     else -> SpanStyle()
@@ -115,6 +124,7 @@ private class MarkdownDisplayBuilder(private val raw: String) {
   }
 
   private fun appendCodeFence(start: Int, lineEnd: Int, fence: String): Int {
+    val language = raw.substring(start, lineEnd).trimStart().removePrefix(fence).trim().substringBefore(' ')
     val contentStart = if (lineEnd < raw.length) lineEnd + 1 else raw.length
     skip(start, contentStart)
     var cursor = contentStart
@@ -130,7 +140,21 @@ private class MarkdownDisplayBuilder(private val raw: String) {
       cursor = if (end < raw.length) end + 1 else raw.length
     }
     val contentEnd = if (closeStart < raw.length) closeStart else raw.length
-    appendDirect(raw.substring(contentStart, contentEnd), contentStart, "codeBlock")
+    val code = raw.substring(contentStart, contentEnd)
+    val base = text.length
+    appendDirect(code, contentStart, "codeBlock")
+    CodeSyntaxHighlighter.tokenize(code, language).forEach { token ->
+      val styleKind = when (token.kind) {
+        "keyword" -> "syntaxKeyword"
+        "string" -> "syntaxString"
+        "comment" -> "syntaxComment"
+        "number" -> "syntaxNumber"
+        "type" -> "syntaxType"
+        "annotation" -> "syntaxAnnotation"
+        else -> null
+      }
+      if (styleKind != null) styles += DisplayStyle(base + token.start, base + token.end, styleKind)
+    }
     if (closeStart < raw.length) skip(closeStart, closeEnd)
     return if (closeStart < raw.length) closeEnd else raw.length
   }
@@ -140,6 +164,11 @@ private class MarkdownDisplayBuilder(private val raw: String) {
       skip(chunkStart, chunkStart)
       return
     }
+    val rawLines = chunk.lines()
+    val tableLineKinds = classifyTableLines(rawLines)
+    val rawLineStarts = IntArray(rawLines.size)
+    var rawPos = 0
+    rawLines.forEachIndexed { idx, l -> rawLineStarts[idx] = rawPos; rawPos += l.length + 1 }
     val parsed = InlineMarkdown.parse(chunk)
     val visible = parsed.text
     val visibleToFinal = IntArray(visible.length + 1)
@@ -150,7 +179,16 @@ private class MarkdownDisplayBuilder(private val raw: String) {
     while (lineStart < visible.length) {
       val lineEnd = visible.indexOf('\n', lineStart).let { if (it < 0) visible.length else it }
       val line = visible.substring(lineStart, lineEnd)
-      val prefix = detectPrefix(line)
+      val rawOffset = parsed.visibleToOriginal(lineStart)
+      val rawLineIndex = rawLineIndexFor(rawLineStarts, rawOffset)
+      val isContinuation = rawOffset > rawLineStarts[rawLineIndex]
+      val tableKind = tableLineKinds[rawLineIndex]
+      val prefix = when {
+        tableKind == "separator" -> Prefix(0, "", "tableSeparator")
+        tableKind == "row" -> Prefix(0, "", "table")
+        isContinuation -> null
+        else -> detectPrefix(line)
+      }
       val finalLineStart = local.length
       if (prefix != null) {
         val replacement = prefix.replacement
@@ -166,7 +204,9 @@ private class MarkdownDisplayBuilder(private val raw: String) {
         if (replacement.isNotEmpty()) styles += DisplayStyle(finalLineStart, finalLineStart + replacement.length, prefix.style)
         val content = line.substring(prefix.removeLength)
         appendMapped(content, lineStart + prefix.removeLength, local, visibleToFinal, finalToVisible)
-        if (prefix.style.startsWith("heading") || prefix.style == "quote" || prefix.style == "table") {
+        if (prefix.style.startsWith("heading") || prefix.style == "quote" ||
+          prefix.style == "table" || prefix.style == "tableSeparator"
+        ) {
           styles += DisplayStyle(finalLineStart, local.length, prefix.style)
         }
       } else {
@@ -245,11 +285,7 @@ private class MarkdownDisplayBuilder(private val raw: String) {
     if (trimmed.startsWith("[Видео]")) return Prefix(line.length, "${indent}▶ Видео", "link")
     if (trimmed.startsWith("[Файл]")) return Prefix(line.length, "${indent}Файл", "link")
     if (trimmed.startsWith("|")) {
-      val body = trimmed.trim().trim('|')
-      if (body.isNotEmpty() && body.all { it == '-' || it == ':' || it == '|' || it == ' ' } && body.contains('-')) {
-        return Prefix(line.length, "${indent}────────", "quote")
-      }
-      return Prefix(0, "", "table")
+      return Prefix(0, "", if (MarkdownTables.isSeparatorLine(trimmed)) "tableSeparator" else "table")
     }
     HEADING.find(line)?.let { match ->
       val level = match.groupValues[2].length.coerceIn(1, 3)
@@ -275,6 +311,35 @@ private class MarkdownDisplayBuilder(private val raw: String) {
       return Prefix(line.length, "${indent}────────", "quote")
     }
     return null
+  }
+
+  private fun classifyTableLines(lines: List<String>): Map<Int, String> {
+    val result = HashMap<Int, String>()
+    var i = 0
+    while (i < lines.size) {
+      if (MarkdownBlockParser.isTableStart(lines, i)) {
+        result[i] = "row"
+        result[i + 1] = "separator"
+        i += 2
+        while (i < lines.size && lines[i].trim().isNotBlank() && '|' in lines[i]) {
+          result[i] = if (MarkdownTables.isSeparatorLine(lines[i])) "separator" else "row"
+          i++
+        }
+      } else {
+        i++
+      }
+    }
+    return result
+  }
+
+  private fun rawLineIndexFor(starts: IntArray, rawOffset: Int): Int {
+    var lo = 0
+    var hi = starts.lastIndex
+    while (lo < hi) {
+      val mid = (lo + hi + 1) / 2
+      if (starts[mid] <= rawOffset) lo = mid else hi = mid - 1
+    }
+    return lo
   }
 
   private fun fenceToken(trimmed: String): String? {

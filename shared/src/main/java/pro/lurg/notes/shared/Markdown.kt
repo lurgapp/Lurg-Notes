@@ -36,6 +36,8 @@ data class MarkdownRow(
     val rule: Boolean = false,
     val cells: List<List<MarkdownSpan>> = emptyList(),
     val tableHeader: Boolean = false,
+    val tableAlignments: List<String> = emptyList(),
+    val codeLanguage: String? = null,
     /** Rendered with the math canvas when the source contained a standalone $$...$$ block. */
     val math: MathNode? = null,
 )
@@ -44,6 +46,7 @@ private val parser = Parser.builder().includeSourceSpans(IncludeSourceSpans.BLOC
     .extensions(listOf(TablesExtension.create(), StrikethroughExtension.create())).build()
 private val taskPrefix = Regex("""^(?:[-+*]|[0-9]+[.)])[ \t]+\[([ xX])](?=[ \t]|$)""")
 private val textTaskPrefix = Regex("""^\[[ xX]][ \t]*""")
+private val lineBreakTagRegex = Regex("""(?i)^<br\s*/?>$""")
 
 internal data class MathSegment(val latex: String, val display: Boolean)
 
@@ -234,15 +237,31 @@ private class MarkdownRenderer(private val source: String, private val math: Pro
                 is Paragraph -> output.add(paragraphRow(child, depth, quote))
                 is BlockQuote -> blocks(child, depth, true, output)
                 is ListBlock -> listRows(child, depth, quote, output)
-                is FencedCodeBlock -> codeRows(child.literal, depth, quote, output)
+                is FencedCodeBlock -> codeRows(child.literal, depth, quote, output, child.info.ifBlank { null })
                 is IndentedCodeBlock -> codeRows(child.literal, depth, quote, output)
                 is ThematicBreak -> output.add(MarkdownRow(emptyList(), depth, rule = true))
-                is HtmlBlock -> codeRows(child.literal, depth, quote, output)
+                is HtmlBlock -> {
+                    val trimmed = child.literal.trim()
+                    if (lineBreakTagRegex.matches(trimmed)) {
+                        output.add(MarkdownRow(listOf(MarkdownSpan("\n")), depth, quote = quote))
+                    } else {
+                        codeRows(child.literal, depth, quote, output)
+                    }
+                }
                 is TableBlock -> {
                     for (section in child.children()) {
                         for (row in section.children()) {
-                            val cells = row.children().filterIsInstance<TableCell>().map { inline(it) }.toList()
-                            output.add(MarkdownRow(emptyList(), depth, quote = quote, cells = cells, tableHeader = section is TableHead))
+                            val cellNodes = row.children().filterIsInstance<TableCell>().toList()
+                            val cells = cellNodes.map { inline(it) }
+                            val alignments = cellNodes.map { cell ->
+                                when (cell.alignment) {
+                                    TableCell.Alignment.LEFT -> "left"
+                                    TableCell.Alignment.CENTER -> "center"
+                                    TableCell.Alignment.RIGHT -> "right"
+                                    null -> "none"
+                                }
+                            }
+                            output.add(MarkdownRow(emptyList(), depth, quote = quote, cells = cells, tableHeader = section is TableHead, tableAlignments = alignments))
                         }
                     }
                 }
@@ -282,7 +301,7 @@ private class MarkdownRenderer(private val source: String, private val math: Pro
                 when (child) {
                     is ListBlock -> listRows(child, depth + 1, quote, output)
                     is Paragraph -> output.add(paragraphRow(child, depth + 1, quote))
-                    is FencedCodeBlock -> codeRows(child.literal, depth + 1, quote, output)
+                    is FencedCodeBlock -> codeRows(child.literal, depth + 1, quote, output, child.info.ifBlank { null })
                     is IndentedCodeBlock -> codeRows(child.literal, depth + 1, quote, output)
                     is BlockQuote -> blocks(child, depth + 1, true, output)
                 }
@@ -300,9 +319,9 @@ private class MarkdownRenderer(private val source: String, private val math: Pro
         }
     }
 
-    private fun codeRows(code: String, depth: Int, quote: Boolean, output: MutableList<MarkdownRow>) {
+    private fun codeRows(code: String, depth: Int, quote: Boolean, output: MutableList<MarkdownRow>, language: String? = null) {
         code.removeSuffix("\n").split('\n').forEach {
-            output.add(MarkdownRow(listOf(MarkdownSpan(it.ifEmpty { " " }, code = true)), depth, quote = quote, code = true))
+            output.add(MarkdownRow(listOf(MarkdownSpan(it.ifEmpty { " " }, code = true)), depth, quote = quote, code = true, codeLanguage = language))
         }
     }
 
@@ -322,7 +341,11 @@ private class MarkdownRenderer(private val source: String, private val math: Pro
             when (child) {
                 is Text -> appendText(child.literal, style, this)
                 is Code -> add(style.copy(text = child.literal, code = true))
-                is HtmlInline -> add(style.copy(text = child.literal, code = true))
+                is HtmlInline -> if (lineBreakTagRegex.matches(child.literal.trim())) {
+                    add(style.copy(text = "\n"))
+                } else {
+                    add(style.copy(text = child.literal, code = true))
+                }
                 is SoftLineBreak -> add(style.copy(text = " "))
                 is HardLineBreak -> add(style.copy(text = "\n"))
                 is Emphasis -> addAll(inline(child, style.copy(italic = true)))

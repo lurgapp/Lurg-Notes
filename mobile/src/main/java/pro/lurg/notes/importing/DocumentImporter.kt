@@ -8,6 +8,7 @@ import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import org.apache.poi.hwpf.HWPFDocument
 import org.apache.poi.hwpf.extractor.WordExtractor
+import pro.lurg.notes.data.MarkdownBlockParser
 import pro.lurg.notes.data.normalizeMathDelimiters
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -480,16 +481,31 @@ object DocumentImporter {
             }
             paragraph.setLength(0)
         }
-        for (line in lines) {
+        var index = 0
+        while (index < lines.size) {
+            val line = lines[index]
             val trimmed = line.trim()
             if (fence != null) {
                 out.append('\n').append(line)
                 if (trimmed.startsWith(fence)) { fence = null; out.append('\n') }
+                index++
                 continue
             }
             if (inMath) {
                 out.append('\n').append(line)
                 if ("$$" in trimmed) { inMath = false; out.append('\n') }
+                index++
+                continue
+            }
+            if (MarkdownBlockParser.isTableStart(lines, index)) {
+                flush()
+                if (out.isNotEmpty() && !out.endsWith("\n\n")) {
+                    out.append(if (out.endsWith("\n")) "\n" else "\n\n")
+                }
+                while (index < lines.size && lines[index].trim().isNotBlank() && '|' in lines[index]) {
+                    out.append(lines[index].trimEnd()).append('\n')
+                    index++
+                }
                 continue
             }
             when {
@@ -519,6 +535,7 @@ object DocumentImporter {
                     paragraph.append(trimmed)
                 }
             }
+            index++
         }
         flush()
         return out.toString().trim()

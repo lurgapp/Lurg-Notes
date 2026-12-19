@@ -29,8 +29,8 @@ android {
         applicationId = "pro.lurg.notes"
         minSdk = 23
         targetSdk = 36
-        versionCode = 43
-        versionName = "0.5.25"
+        versionCode = 44
+        versionName = "0.5.26"
         if (updaterTestPackage) {
             versionCode = providers.gradleProperty("updaterTestVersion").getOrElse("11").toInt()
         }

@@ -5,6 +5,7 @@ import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import pro.lurg.notes.data.MarkdownBlockParser
 import pro.lurg.notes.data.normalizeMathDelimiters
 import pro.lurg.notes.importing.HtmlMarkdownConverter
 
@@ -37,19 +38,27 @@ class MarkdownClipboardManager(
 
   companion object {
     internal fun looksLikePlainMarkdownOrCode(text: String): Boolean {
-      val trimmedLines = text.replace("\r\n", "\n").lines().map { it.trim() }
-      if (trimmedLines.any { line ->
-          line.startsWith("# ") || line.startsWith("## ") || line.startsWith("### ") ||
-            line.startsWith("```") || line.startsWith("~~~") ||
-            line.startsWith("> ") || line.startsWith("$$") ||
-            Regex("""^[-*+•]\s+""").containsMatchIn(line) ||
-            Regex("""^\d+[.)]\s+""").containsMatchIn(line) ||
-            line.startsWith("|")
-        }
-      ) return true
-      if (text.contains("**") || text.contains("__") || text.contains("~~") || text.contains("`")) return true
-      if (text.contains("\\[") || text.contains("\\(")) return true
-      if (Regex("""\[[^\]]+]\(https?://[^)]+\)""").containsMatchIn(text)) return true
+      val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+      val lines = normalized.lines()
+      for (i in lines.indices) {
+        val line = lines[i].trim()
+        if (line.isEmpty()) continue
+        if (MarkdownBlockParser.isTableStart(lines, i) ||
+          Regex("""^#{1,6}\s+""").containsMatchIn(line) ||
+          Regex("""^([-*_])(?:\s*\1){2,}\s*$""").matches(line) ||
+          Regex("""^[-*+]\s+\[[ xX]?]""").containsMatchIn(line) ||
+          Regex("""^[☐☑]\s*""").containsMatchIn(line) ||
+          Regex("""^[-*+•]\s+""").containsMatchIn(line) ||
+          Regex("""^\d+[.)]\s+""").containsMatchIn(line) ||
+          line.startsWith("```") || line.startsWith("~~~") ||
+          line == ">" || line.startsWith("> ") ||
+          line.startsWith("$$") || line.startsWith("|")
+        ) return true
+      }
+      if (normalized.contains("**") || normalized.contains("__") || normalized.contains("~~") || normalized.contains("`")) return true
+      if (normalized.contains("\\[") || normalized.contains("\\(") || normalized.contains("\\begin{")) return true
+      if (Regex("""(?i)<br\s*/?>""").containsMatchIn(normalized)) return true
+      if (Regex("""\[[^\]]+]\(https?://[^)]+\)""").containsMatchIn(normalized)) return true
       return false
     }
 

@@ -33,4 +33,22 @@ class MarkdownTest {
         assertEquals("https://lurg.pro", rows.last().spans.first().link)
         assertNull(rows.last().spans.last().link)
     }
+
+    @Test fun rendersSafeBrInsideTableCellsAndPreservesAlignmentAndSafety() {
+        val source = """
+            | Орган власти | Статус | Функции |
+            | :--- | :---: | ---: |
+            | Президент РФ | Глава государства | • Пункт 1.<br>• Пункт 2. |
+            | Правительство | Исполнительная власть | • Бюджет.<br />• Политика.<br/><script>x</script> |
+        """.trimIndent()
+        val rows = parseMarkdown(source)
+        assertEquals(3, rows.size)
+        assertTrue(rows[0].tableHeader)
+        assertEquals(listOf("left", "center", "right"), rows[0].tableAlignments)
+        val presidentCell = rows[1].cells[2].joinToString("") { it.text }
+        assertEquals("• Пункт 1.\n• Пункт 2.", presidentCell)
+        val govCellSpans = rows[2].cells[2]
+        assertEquals("• Бюджет.\n• Политика.\n<script>x</script>", govCellSpans.joinToString("") { it.text })
+        assertTrue(govCellSpans.last().code)
+    }
 }

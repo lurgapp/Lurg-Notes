@@ -18,6 +18,16 @@ object HtmlMarkdownConverter {
       "\n\n$token\n\n"
     }
 
+    val tableTokens = mutableListOf<String>()
+    text = text.replace(Regex("(?is)<table[^>]*>(.*?)</table>")) { match ->
+      val converted = convertTable(match.groupValues[1])
+      if (converted.isEmpty()) "" else {
+        val token = "LURGTABLEBLOCK${tableTokens.size}TOKEN"
+        tableTokens += converted
+        "\n\n$token\n\n"
+      }
+    }
+
     text = text.replace(Regex("(?i)<br\\s*/?>"), "\n")
     text = text.replace(Regex("""(?is)<a\s+[^>]*href=["']([^"']+)["'][^>]*>(.*?)</a>""")) { match ->
       val url = decodeEntities(match.groupValues[1]).trim()
@@ -30,10 +40,6 @@ object HtmlMarkdownConverter {
     text = text.replace(Regex("(?is)<code[^>]*>(.*?)</code>")) { match ->
       val inner = decodeEntities(match.groupValues[1].replace(Regex("<[^>]+>"), "")).trim()
       if (inner.isEmpty()) "" else "`$inner`"
-    }
-
-    text = text.replace(Regex("(?is)<table[^>]*>(.*?)</table>")) { match ->
-      convertTable(match.groupValues[1])
     }
     text = text.replace(Regex("(?is)<h([1-6])[^>]*>(.*?)</h\\1>")) { match ->
       val level = match.groupValues[1].toIntOrNull()?.coerceIn(1, 6) ?: 1
@@ -66,6 +72,9 @@ object HtmlMarkdownConverter {
     text = decodeEntities(text)
     preBlocks.forEachIndexed { index, block ->
       text = text.replace("LURGPREBLOCK${index}TOKEN", block)
+    }
+    tableTokens.forEachIndexed { index, block ->
+      text = text.replace("LURGTABLEBLOCK${index}TOKEN", block)
     }
     return text.replace(Regex("\n{3,}"), "\n\n").trim()
   }
@@ -111,7 +120,7 @@ object HtmlMarkdownConverter {
   private fun convertTable(tableHtml: String): String {
     val rows = Regex("(?is)<tr[^>]*>(.*?)</tr>").findAll(tableHtml).mapNotNull { rowMatch ->
       val cells = Regex("(?is)<(?:th|td)[^>]*>(.*?)</(?:th|td)>").findAll(rowMatch.groupValues[1]).map { cellMatch ->
-        cleanInlineBody(cellMatch.groupValues[1]).replace("|", "\\|").replace("\n", " ")
+        cleanTableCell(cellMatch.groupValues[1])
       }.toList()
       cells.takeIf { it.isNotEmpty() }
     }.toList()
@@ -119,13 +128,35 @@ object HtmlMarkdownConverter {
     val columns = rows.maxOf { it.size }.coerceAtLeast(1)
     val padded = rows.map { it + List(columns - it.size) { "" } }
     return buildString {
-      append("\n\n")
       append("| ").append(padded.first().joinToString(" | ")).append(" |\n")
       append("|").append(List(columns) { " --- |" }.joinToString("")).append("\n")
       padded.drop(1).forEach { row ->
         append("| ").append(row.joinToString(" | ")).append(" |\n")
       }
-      append("\n")
+    }.trimEnd()
+  }
+
+  private fun cleanTableCell(raw: String): String {
+    var cell = raw
+      .replace(Regex("(?is)<a\\s+[^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>")) { match ->
+        val url = decodeEntities(match.groupValues[1]).trim()
+        val label = decodeEntities(match.groupValues[2].replace(Regex("<[^>]+>"), "")).trim()
+        if (InlineMarkdown.safeLink(url) && label.isNotEmpty()) "[$label]($url)" else label.ifEmpty { url }
+      }
+    cell = wrapInline(cell, "strong|b", "**")
+    cell = wrapInline(cell, "em|i", "*")
+    cell = wrapInline(cell, "del|s|strike", "~~")
+    cell = cell.replace(Regex("(?is)<code[^>]*>(.*?)</code>")) { match ->
+      val inner = decodeEntities(match.groupValues[1].replace(Regex("<[^>]+>"), "")).trim()
+      if (inner.isEmpty()) "" else "`$inner`"
     }
+    cell = cell.replace(Regex("(?i)<br\\s*/?>"), "LURGBRTOKEN")
+    cell = decodeEntities(cell.replace(Regex("<[^>]+>"), ""))
+      .replace("\r\n", " ")
+      .replace('\r', ' ')
+      .replace('\n', ' ')
+      .replace(Regex("\\s{2,}"), " ")
+      .trim()
+    return cell.replace("|", "\\|").replace("LURGBRTOKEN", "<br>")
   }
 }

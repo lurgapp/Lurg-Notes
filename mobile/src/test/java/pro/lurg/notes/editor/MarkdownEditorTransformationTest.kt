@@ -40,14 +40,39 @@ class MarkdownEditorTransformationTest {
     }
   }
 
-  @Test fun `tables and local media links stay readable without raw urls`() {
-    val source = "| A | B |\n|---|---|\n| 1 | 2 |\n\n![Изображение](content://photo)\n\n[PDF](content://file)"
+  @Test fun `tables and local media links stay readable without turning separator into hr`() {
+    val source = "| A | B |\n|---|---|\n| 1 | 2 |\n\n---\n\n![Изображение](content://photo)\n\n[PDF](content://file)"
     val display = LurgMarkdownEditorTransformation().filter(AnnotatedString(source)).text.text
     assertTrue(display.contains("| A | B |"))
-    assertTrue(display.contains("────────"))
+    assertTrue(display.contains("|---|---|"))
+    // Standalone divider becomes horizontal rule, table separator stays intact.
+    assertEquals(1, Regex("────────").findAll(display).count())
     assertTrue(display.contains("▧ Изображение"))
     assertTrue(display.contains("PDF · файл"))
     assertFalse(display.contains("content://"))
+  }
+
+  @Test fun `russian table with br tags keeps separator and renders line breaks`() {
+    val source = """
+      | Орган власти | Статус | Функции |
+      | --- | --- | --- |
+      | Президент РФ | Глава государства | • Пункт 1.<br>• Пункт 2. |
+      | Правительство | Исполнительная власть | • Бюджет.<br/>• Политика. |
+    """.trimIndent()
+    val transformed = LurgMarkdownEditorTransformation().filter(AnnotatedString(source))
+    val display = transformed.text.text
+    assertFalse("Table separator must not become hr", display.contains("────────"))
+    assertTrue(display.contains("| --- | --- | --- |"))
+    assertFalse("<br> must render as newline", display.contains("<br>"))
+    assertFalse("<br/> must render as newline", display.contains("<br/>"))
+    assertTrue(display.contains("• Пункт 1.\n• Пункт 2."))
+    assertTrue(display.contains("• Бюджет.\n• Политика."))
+    (0..source.length).forEach { offset ->
+      assertTrue(transformed.offsetMapping.originalToTransformed(offset) in 0..display.length)
+    }
+    (0..display.length).forEach { offset ->
+      assertTrue(transformed.offsetMapping.transformedToOriginal(offset) in 0..source.length)
+    }
   }
 
   @Test fun `fenced code stays literal and keeps the source mapping`() {

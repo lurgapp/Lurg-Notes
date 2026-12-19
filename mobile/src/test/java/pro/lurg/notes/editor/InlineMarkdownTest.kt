@@ -38,6 +38,6 @@ class InlineMarkdownTest {
   @Test fun `fenced previews keep literal markdown and unfinished streamed code`() {
     val blocks = previewBlocks("# Title\n```kotlin\n**literal**\n`still code`")
     assertEquals(PreviewBlock("h1", "Title"), blocks.first())
-    assertEquals(PreviewBlock("code", "**literal**\n`still code`"), blocks.last())
+    assertEquals(PreviewBlock("code", "**literal**\n`still code`", meta = "kotlin"), blocks.last())
   }
 }

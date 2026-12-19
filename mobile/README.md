@@ -8,7 +8,7 @@
 | applicationId | `pro.lurg.notes` |
 | minSdk | 23 |
 | compileSdk / targetSdk | 36 / 36 |
-| versionCode / versionName | 43 / 0.5.25 |
+| versionCode / versionName | 44 / 0.5.26 |
 | Java / Kotlin | JDK 17 / Kotlin 2.1.10 |
 | UI | Compose BOM 2025.02.00, Material 3 |
 | локальные данные | Room 2.7.2 |
