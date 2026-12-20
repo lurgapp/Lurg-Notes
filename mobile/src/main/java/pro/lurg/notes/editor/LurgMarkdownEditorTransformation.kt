@@ -174,6 +174,7 @@ private class MarkdownDisplayBuilder(private val raw: String) {
     val visibleToFinal = IntArray(visible.length + 1)
     val finalToVisible = ArrayList<Int>(visible.length + 1)
     val local = StringBuilder(visible.length)
+    val prevStyleCount = styles.size
 
     var lineStart = 0
     while (lineStart < visible.length) {
@@ -224,7 +225,7 @@ private class MarkdownDisplayBuilder(private val raw: String) {
     val base = text.length
     val localStyleCount = styles.size
     text.append(local)
-    for (index in 0 until localStyleCount) {
+    for (index in prevStyleCount until localStyleCount) {
       styles[index] = styles[index].copy(start = base + styles[index].start, end = base + styles[index].end)
     }
     for (offset in 0..chunk.length) {

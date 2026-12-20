@@ -113,6 +113,7 @@ import pro.lurg.notes.data.MarkdownBlockParser
 import pro.lurg.notes.editor.DocumentEditorController
 import pro.lurg.notes.editor.DocumentEditorSnapshot
 import pro.lurg.notes.editor.InlineMarkdown
+import pro.lurg.notes.editor.LiveMarkdownEditor
 import pro.lurg.notes.editor.LurgMarkdownEditorTransformation
 import pro.lurg.notes.editor.MarkdownClipboardManager
 import pro.lurg.notes.editor.MarkdownDocumentPreview
@@ -1767,14 +1768,12 @@ private fun ContinuousDocumentEditor(
   val scope = rememberCoroutineScope()
   val keyboard = LocalSoftwareKeyboardController.current
   val focusManager = LocalFocusManager.current
-  val focusRequester = remember { FocusRequester() }
   val scroll = rememberScrollState()
   var insertMenu by remember { mutableStateOf(false) }
   var aiMenu by remember { mutableStateOf(false) }
   var graphMenu by remember { mutableStateOf(false) }
   var formatMenu by remember { mutableStateOf(false) }
   var listMenu by remember { mutableStateOf(false) }
-  var readMode by rememberSaveable(noteId) { mutableStateOf(false) }
   var formulaDraft by remember { mutableStateOf<FormulaDraft?>(null) }
   var linkMenu by remember { mutableStateOf(false) }
   var linkLabel by remember { mutableStateOf("") }
@@ -1791,7 +1790,6 @@ private fun ContinuousDocumentEditor(
   }
 
   fun focusEditor() {
-    focusRequester.requestFocus()
     keyboard?.show()
   }
 
@@ -1799,7 +1797,6 @@ private fun ContinuousDocumentEditor(
     when {
       linkMenu -> linkMenu = false
       insertMenu || formatMenu || listMenu || aiMenu || graphMenu -> dismissMenus()
-      readMode -> readMode = false
       else -> onClose()
     }
   }
@@ -1850,81 +1847,29 @@ private fun ContinuousDocumentEditor(
     }
   }
 
-  BackHandler(enabled = insertMenu || formatMenu || listMenu || aiMenu || graphMenu || readMode || linkMenu) { back() }
-  LaunchedEffect(noteId, readMode) {
-    if (readMode) {
-      focusManager.clearFocus(force = true)
-      keyboard?.hide()
-    } else {
-      delay(120)
-      focusRequester.requestFocus()
-      keyboard?.show()
-    }
-  }
-
-  val selectionColors = androidx.compose.foundation.text.selection.TextSelectionColors(
-    handleColor = EditorAccent,
-    backgroundColor = EditorAccent.copy(alpha = 0.28f),
-  )
+  BackHandler(enabled = insertMenu || formatMenu || listMenu || aiMenu || graphMenu || linkMenu) { back() }
 
   Box(modifier.fillMaxSize().background(EditorBackground)) {
     Column(Modifier.fillMaxSize()) {
-      // The navigation row is laid out above the document instead of being
-      // painted over it, so the editor always starts below the system bar.
+      // Single live mode: everything renders immediately and is editable in place.
       Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         CompactIconButton("←", "Назад", onClick = { back() })
         EditorToolButton("↶", "Отменить", enabled = controller.canUndo) { controller.undo() }
         EditorToolButton("↷", "Повторить", enabled = controller.canRedo) { controller.redo() }
         Spacer(Modifier.weight(1f))
-        EditorToolButton(if (readMode) "✎" else "▤", if (readMode) "Редактировать" else "Читать") {
-          dismissMenus()
-          readMode = !readMode
-        }
         EditorToolButton("Graph", "Личный Graph") { dismissMenus(); graphMenu = true; keyboard?.hide() }
       }
       Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().imePadding()) {
-        if (readMode) {
-          SelectionContainer {
-            Column(
-              Modifier.fillMaxSize().verticalScroll(scroll)
-                .padding(start = 22.dp, end = 22.dp, top = 10.dp, bottom = 150.dp)
-            ) {
-              MarkdownDocumentPreview(controller.markdown, Modifier.fillMaxWidth())
-            }
-          }
-        } else {
-          val baseClipboard = LocalClipboardManager.current
-          val markdownClipboard = remember(context, baseClipboard) { MarkdownClipboardManager(context, baseClipboard) }
-          CompositionLocalProvider(
-            androidx.compose.foundation.text.selection.LocalTextSelectionColors provides selectionColors,
-            LocalClipboardManager provides markdownClipboard,
-          ) {
-            BasicTextField(
-              value = controller.value,
-              onValueChange = controller::edit,
-              modifier = Modifier.fillMaxSize()
-                .verticalScroll(scroll)
-                .padding(start = 22.dp, end = 22.dp, top = 10.dp, bottom = 170.dp)
-                .focusRequester(focusRequester)
-                .semantics { contentDescription = "Текст заметки" },
-              textStyle = androidx.compose.ui.text.TextStyle(
-                color = EditorInk,
-                fontSize = 18.sp,
-                lineHeight = 34.sp,
-                fontFamily = FontFamily.Default
-              ),
-              cursorBrush = SolidColor(EditorAccent),
-              visualTransformation = remember { LurgMarkdownEditorTransformation(EditorAccent, EditorInk, EditorMuted, EditorField) },
-              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default, keyboardType = KeyboardType.Text),
-              decorationBox = { inner ->
-                if (controller.markdown.isEmpty()) {
-                  Text("Начните писать...", color = EditorMuted.copy(alpha = 0.55f), fontSize = 18.sp)
-                }
-                inner()
-              }
-            )
-          }
-        }
+        LiveMarkdownEditor(
+          noteId = noteId,
+          controller = controller,
+          scroll = scroll,
+          accent = EditorAccent,
+          ink = EditorInk,
+          muted = EditorMuted,
+          fieldSurface = EditorField,
+          modifier = Modifier.fillMaxSize(),
+        )
       }
     }
 
@@ -2019,8 +1964,7 @@ private fun ContinuousDocumentEditor(
       )
     }
 
-    if (!readMode) {
-      Column(Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+    Column(Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
         AnimatedVisibility(formatMenu || listMenu, enter = fadeIn(LurgMotion.fast(motionEnabled)), exit = fadeOut(LurgMotion.fast(motionEnabled))) {
           Column(
             Modifier.fillMaxWidth().requiredHeightIn(max = LocalConfiguration.current.screenHeightDp.dp * .43f)
@@ -2078,12 +2022,11 @@ private fun ContinuousDocumentEditor(
             focusEditor()
           }
           EditorToolButton("☷", "Списки и блоки", active = listMenu) { listMenu = !listMenu; formatMenu = false; insertMenu = false }
-          EditorToolButton("▦", "Вставить таблицу") { dismissMenus(); controller.insertTable(); focusEditor() }
+          EditorToolButton("▦", "Вставить таблицу") { dismissMenus(); controller.insertTable(); keyboard?.hide() }
           EditorToolButton("+", "Вставить", active = insertMenu) { insertMenu = !insertMenu; formatMenu = false; listMenu = false }
           EditorToolButton("✓", "Готово") { keyboard?.hide(); dismissMenus(); onClose() }
         }
       }
-    }
 
     if (linkMenu) AlertDialog(
       onDismissRequest = { linkMenu = false },

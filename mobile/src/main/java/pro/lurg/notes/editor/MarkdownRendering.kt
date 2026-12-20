@@ -67,12 +67,23 @@ class InlineMarkdownTransformation : VisualTransformation {
 }
 
 @Composable
-fun InlineMarkdownText(source: String, modifier: Modifier = Modifier, style: TextStyle = TextStyle(color = Ink, fontSize = 17.sp)) {
+fun InlineMarkdownText(
+  source: String,
+  modifier: Modifier = Modifier,
+  style: TextStyle = TextStyle(color = Ink, fontSize = 17.sp),
+  onNonLinkClick: (() -> Unit)? = null,
+) {
   val parsed = remember(source) { InlineMarkdown.parse(source).annotated() }
   val uri = LocalUriHandler.current
-  ClickableText(parsed, modifier = modifier, style = style, onClick = { offset ->
-    parsed.getStringAnnotations("URL", offset, offset).firstOrNull()?.let { runCatching { uri.openUri(it.item) } }
-  })
+  val hasLinks = remember(parsed) { parsed.getStringAnnotations("URL", 0, parsed.length).isNotEmpty() }
+  if (!hasLinks && onNonLinkClick != null) {
+    Text(parsed, modifier = modifier, style = style)
+  } else {
+    ClickableText(parsed, modifier = modifier, style = style, onClick = { offset ->
+      val url = parsed.getStringAnnotations("URL", offset, offset).firstOrNull()?.item
+      if (url != null) runCatching { uri.openUri(url) } else onNonLinkClick?.invoke()
+    })
+  }
 }
 
 /** Read-only preview also used for AI results; code is literal and never fetches remote images. */
@@ -150,6 +161,7 @@ fun MarkdownDocumentPreview(source: String, modifier: Modifier = Modifier) {
 private fun MarkdownPreviewTable(markdown: String) {
   val table = remember(markdown) { MarkdownTables.parse(markdown) } ?: return
   val borderColor = Muted.copy(alpha = 0.25f)
+  val colWidths = remember(markdown) { tableColumnWidthsDp(table, 340f) }
   fun textAlign(col: Int): TextAlign = when (table.alignments.getOrNull(col) ?: TableAlignment.NONE) {
     TableAlignment.CENTER -> TextAlign.Center
     TableAlignment.RIGHT -> TextAlign.End
@@ -161,7 +173,7 @@ private fun MarkdownPreviewTable(markdown: String) {
   ) {
     Row(Modifier.height(IntrinsicSize.Min).background(Color(0xFF202A34))) {
       table.headers.forEachIndexed { col, cell ->
-        Box(Modifier.width(165.dp).fillMaxHeight().border(0.5.dp, borderColor).padding(horizontal = 10.dp, vertical = 9.dp)) {
+        Box(Modifier.width(colWidths.getOrElse(col) { 140f }.dp).fillMaxHeight().border(0.5.dp, borderColor).padding(horizontal = 10.dp, vertical = 9.dp)) {
           InlineMarkdownText(
             cell,
             Modifier.fillMaxWidth(),
@@ -173,7 +185,7 @@ private fun MarkdownPreviewTable(markdown: String) {
     table.rows.forEachIndexed { rowIndex, row ->
       Row(Modifier.height(IntrinsicSize.Min).background(if (rowIndex % 2 == 1) Color(0xFF141A20) else Color.Transparent)) {
         row.forEachIndexed { col, cell ->
-          Box(Modifier.width(165.dp).fillMaxHeight().border(0.5.dp, borderColor).padding(horizontal = 10.dp, vertical = 8.dp)) {
+          Box(Modifier.width(colWidths.getOrElse(col) { 140f }.dp).fillMaxHeight().border(0.5.dp, borderColor).padding(horizontal = 10.dp, vertical = 8.dp)) {
             InlineMarkdownText(
               cell,
               Modifier.fillMaxWidth(),

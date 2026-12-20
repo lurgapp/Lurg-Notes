@@ -65,6 +65,52 @@ internal class DocumentEditorController(
     onChanged(normalized.text)
   }
 
+  /** Updates only the selection/caret range without triggering autosave or undo entries. */
+  fun selectAbsolute(range: TextRange) {
+    val clamped = TextRange(range.start.coerceIn(0, markdown.length), range.end.coerceIn(0, markdown.length))
+    if (value.selection != clamped) value = value.copy(selection = clamped)
+  }
+
+  /** Replaces a slice of the document from a live segment (text, table, code block, math, divider). */
+  fun replaceSegment(
+    start: Int,
+    end: Int,
+    replacement: String,
+    cursorAt: Int? = null,
+    normalizeSlice: Boolean = false,
+    localSelection: TextRange? = null,
+  ) {
+    val safeStart = start.coerceIn(0, markdown.length)
+    val safeEnd = end.coerceIn(safeStart, markdown.length)
+    val rawNextText = markdown.replaceRange(safeStart, safeEnd, replacement)
+    val rawSelection = when {
+      localSelection != null -> TextRange(
+        (safeStart + localSelection.start).coerceIn(0, rawNextText.length),
+        (safeStart + localSelection.end).coerceIn(0, rawNextText.length),
+      )
+      cursorAt != null -> TextRange(cursorAt.coerceIn(0, rawNextText.length))
+      else -> TextRange((safeStart + replacement.length).coerceIn(0, rawNextText.length))
+    }
+    val nextValue = TextFieldValue(rawNextText, rawSelection)
+    if (normalizeSlice) {
+      edit(nextValue)
+    } else if (nextValue.text != markdown) {
+      val now = System.nanoTime()
+      val typing = isSingleCharacterEdit(markdown, nextValue.text) &&
+        now - lastTypingAt <= TYPING_GROUP_NANOS &&
+        abs(nextValue.selection.end - lastTypingCursor) <= 2
+      if (!typing) pushUndo(value)
+      redoStack.clear()
+      canRedo = false
+      value = nextValue
+      lastTypingAt = now
+      lastTypingCursor = nextValue.selection.end
+      onChanged(nextValue.text)
+    } else {
+      value = nextValue
+    }
+  }
+
   fun undo() {
     val previous = undoStack.pollLast() ?: return
     redoStack.addLast(value)
