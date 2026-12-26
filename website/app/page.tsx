@@ -1,5 +1,120 @@
-import { ArrowDown, ArrowRight, Check, FileText, LockKeyhole, WifiOff } from "lucide-react";
+import { ArrowDown, ArrowRight, Check, LockKeyhole } from "lucide-react";
 import { PublicFooter, PublicHeader } from "@/components/PublicChrome";
 import { buildMetadata } from "@/lib/seo";
-export const metadata = buildMetadata({ site: "main", title: "Lurg Notes — место для ваших мыслей", description: "Заметки для Android с локальным редактором, Markdown и зашифрованной синхронизацией." });
-export default function NotesLandingPage(){return <div className="lurgSite notesProduct"><PublicHeader product="Notes"/><main><section className="productHero siteWidth"><div><span className="heroEyebrow"><span className="statusDot"/>Lurg Notes для Android</span><h1>Мысль пришла.<br/><span>Пусть останется.</span></h1><p>Записывайте идеи, стройте планы и освобождайте голову. Локальный редактор, привычное форматирование и зашифрованная синхронизация.</p><div className="siteActions"><a className="siteButton" href="https://notes.lurg.pro/download/lurg-notes.apk">Скачать Notes <ArrowDown size={18}/></a><span className="productRequirement">Android 6 и новее</span></div><div className="productHeroHints"><span><WifiOff size={15}/>Редактор без интернета</span><span><FileText size={15}/>Markdown</span></div></div><div className="notesPhonePreview" aria-label="Пример редактора заметок"><div className="phoneTime">9:41 <span/></div><div className="phoneNoteNav"><span>‹ Все заметки</span><LockKeyhole size={15}/></div><small>Сегодня · Моё пространство</small><h2>Чуть больше<br/>простого.</h2><p>Место, куда можно вернуться,<br/>когда мыслей слишком много.</p><h3>На этой неделе</h3><div className="phoneChecklist"><span><Check/>Записать новую идею</span><span><Check/>Найти время для прогулки</span><span><i/>Начать маленький проект</span></div><blockquote>Не обязательно всё помнить.<br/>Достаточно сохранить.</blockquote><div className="phoneToolbar"><b>Aa</b><span>☷</span><span>＋</span><FileText size={17}/></div><span className="phoneGesture"/></div></section><section className="productFeatures siteWidth"><article><WifiOff/><h2>Сначала — на устройстве</h2><p>Пишите и редактируйте без сети. Когда связь появится, приложение продолжит синхронизацию.</p></article><article><LockKeyhole/><h2>Шифрование перед отправкой</h2><p>Синхронизируемый текст шифруется на устройстве. Сохраните ключ восстановления для подключения других устройств.</p></article><article><FileText/><h2>Формат, который остаётся с вами</h2><p>Чек-листы, таблицы и Markdown. Экспортируйте заметки и открывайте их в другом редакторе.</p></article></section><section className="productInfo siteWidth"><div><span className="siteEyebrow">КОГДА НУЖНО ЧУТЬ БОЛЬШЕ</span><h2>От мысли —<br/>к связанным знаниям.</h2><p>Выберите текст для анализа ИИ, просмотрите предложенные факты и решите, что добавить в Lurg Graph. AI-провайдер получает выбранный текст при запуске анализа.</p><a className="siteTextLink" href="https://graph.lurg.pro">Познакомиться с Graph <ArrowRight size={16}/></a></div><div className="productInfoCard"><LockKeyhole/><h3>Сохраните ключ восстановления</h3><p>Фото пока остаются на этом устройстве. Между устройствами синхронизируются текст и структура заметки.</p><p>Шифрование защищает ваши документы. Ключ понадобится, если вы потеряете доступ к устройству. Пароль от Lurg ID не заменяет этот ключ.</p><a className="siteTextLink" href="https://docs.lurg.pro/docs/lurg-notes-e2ee-v2">О шифровании заметок <ArrowRight size={15}/></a></div></section></main><PublicFooter/></div>}
+import "./notes-landing.css";
+
+export const metadata = buildMetadata({
+  site: "main",
+  title: "Lurg Notes — место для ваших мыслей",
+  description:
+    "Заметки для Android с локальным редактором, Markdown и зашифрованной синхронизацией.",
+});
+
+export default function NotesLandingPage() {
+  return (
+    <div className="lurgSite lnPage">
+      <PublicHeader product="Notes" />
+      <main>
+        <section className="lnWrap lnHero">
+          <h1 className="lnH1">Мысль пришла. Пусть останется.</h1>
+          <p className="lnLead">
+            Записывайте идеи, стройте планы и освобождайте голову. Локальный
+            редактор, Markdown и зашифрованная синхронизация для Android.
+          </p>
+          <a className="lnBtn" href="https://notes.lurg.pro/download/lurg-notes.apk">
+            <span>Скачать Notes</span>
+            <ArrowDown size={18} />
+          </a>
+
+          <div className="lnStage" aria-label="Пример редактора заметок">
+            <div className="lnStageBar">
+              <span>Все заметки · Моё пространство</span>
+              <LockKeyhole size={16} aria-hidden="true" />
+            </div>
+            <h2 className="lnStageTitle">Чуть больше простого.</h2>
+            <p className="lnBody">
+              Место, куда можно вернуться, когда мыслей слишком много.
+            </p>
+            <div className="lnChecklist">
+              <span className="lnCheck"><Check size={17} /> Записать новую идею</span>
+              <span className="lnCheck"><Check size={17} /> Найти время для прогулки</span>
+              <span className="lnCheck"><Check size={17} /> Начать маленький проект</span>
+            </div>
+            <blockquote className="lnQuote">
+              Не обязательно всё помнить. Достаточно сохранить.
+            </blockquote>
+          </div>
+        </section>
+
+        <section className="lnSection">
+          <div className="lnWrap">
+            <h2 className="lnH2">Сначала на устройстве</h2>
+            <div className="lnRows">
+              <div className="lnRow">
+                <h3 className="lnH3">Работает без интернета</h3>
+                <p className="lnBody">
+                  Пишите и редактируйте без сети. Когда связь появится,
+                  приложение продолжит синхронизацию.
+                </p>
+              </div>
+              <div className="lnRow">
+                <h3 className="lnH3">Шифрование перед отправкой</h3>
+                <p className="lnBody">
+                  Синхронизируемый текст шифруется на устройстве. Сохраните ключ
+                  восстановления для подключения других устройств.
+                </p>
+              </div>
+              <div className="lnRow">
+                <h3 className="lnH3">Формат, который остаётся с вами</h3>
+                <p className="lnBody">
+                  Чек-листы, таблицы и Markdown. Экспортируйте заметки и
+                  открывайте их в другом редакторе.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="lnSection lnSurfaceBand">
+          <div className="lnWrap lnSplit">
+            <h2 className="lnH2">От мысли к связанным знаниям</h2>
+            <div className="lnSplitStack">
+              <p className="lnBody">
+                Выберите текст для анализа ИИ, просмотрите предложенные факты и
+                решите, что добавить в Lurg Graph. AI-провайдер получает
+                выбранный текст при запуске анализа.
+              </p>
+              <a className="lnLink" href="https://graph.lurg.pro">
+                Познакомиться с Graph <ArrowRight size={16} />
+              </a>
+            </div>
+          </div>
+        </section>
+
+        <section className="lnSection">
+          <div className="lnWrap lnSplit">
+            <h2 className="lnH2">Сохраните ключ восстановления</h2>
+            <div className="lnSplitStack">
+              <p className="lnBody">
+                Фото пока остаются на этом устройстве. Между устройствами
+                синхронизируются текст и структура заметки.
+              </p>
+              <p className="lnBody">
+                Шифрование защищает ваши документы. Ключ понадобится, если вы
+                потеряете доступ к устройству. Пароль от Lurg ID не заменяет
+                этот ключ.
+              </p>
+              <a
+                className="lnLink"
+                href="https://docs.lurg.pro/docs/lurg-notes-e2ee-v2"
+              >
+                О шифровании заметок <ArrowRight size={16} />
+              </a>
+            </div>
+          </div>
+        </section>
+      </main>
+      <PublicFooter />
+    </div>
+  );
+}
